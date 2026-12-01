@@ -744,6 +744,7 @@ export class StationTopics implements Owner {
   /// while it is used lately (the station says how far each goes).
   /// `after`: what is shown of it is brought first (one task a channel: asked for while that one waits, this would be it).
   #wholeHistory(station: string, key: string, after: Deferred.Deferred<void, CoreError> | null = null): void {
+    if (this.#core.profile === "watch") return;
     const whole = () => void this.#sync.channels.bring(transcriptOf(station, key), Priority.background, "whole");
     if (after === null) whole();
     else this.#core.runner.fork(Effect.ignore(Deferred.await(after)).pipe(Effect.andThen(Effect.sync(whole))));
