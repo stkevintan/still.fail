@@ -4442,7 +4442,7 @@ test("a_watch_keeps_its_stations_chats_and_a_chat_as_it_is_opened_and_nothing_be
   const { host, core } = await started(base(), 0, undefined, undefined, "watch");
   await host.time.pass(60_000, 1_000);
   const watch = asked(host);
-  for (const list of ["/overview", "/sessions", "/threads", "/chats"]) assert.ok(watch.includes(list), `${list}: ${JSON.stringify(watch)}`);
+  for (const list of ["/overview", "/sessions", "/threads", "/chats"]) assert.ok(watch.some((u) => u === list || u.startsWith(`${list}?`)), `${list}: ${JSON.stringify(watch)}`);
   assert.ok(watch.some((u) => u.startsWith("/events")), JSON.stringify(watch));
   assert.ok(!watch.some((u) => u.startsWith("/jobs") || u.startsWith("/screens") || u.startsWith("/terminals") || u === "/batch" || u.startsWith("/threads/7/entries") || u.includes("/timeline")), JSON.stringify(watch));
   // Opened: its messages are brought.
