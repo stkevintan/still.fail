@@ -87,6 +87,9 @@ private val Faint = Color(0xFF9AA0A6)
 
 private sealed interface Screen {
     data object List : Screen
+    data object NewChat : Screen
+    data object PickStation : Screen
+    data class PickModel(val station: String, val of: String, val title: String, val back: Screen) : Screen
     data class Open(val chat: Chat) : Screen
     data class Write(val chat: Chat) : Screen
 }
@@ -152,6 +155,7 @@ private fun Signed(sub: String) {
     val workspaceId = workspace.optString("id")
     val workspaceName = workspace.optString("name")
     val chatsState = followState(JSONObject().put("topic", "chats").put("scope", workspaceId).put("mine", false))
+    val newChatState = followState(JSONObject().put("topic", "newChat").put("scope", workspaceId))
     key(workspaceId) {
         var limit by remember { mutableStateOf(30) }
         val listState = rememberScalingLazyListState()
@@ -163,6 +167,7 @@ private fun Signed(sub: String) {
                 wsCount = wsCount,
                 wsIndex = wsIndex % wsCount,
                 chatsState = chatsState,
+                newChatInfo = newChatOf(newChatState.first),
                 listState = listState,
                 limit = limit,
                 onLimit = { limit = it },
@@ -171,11 +176,65 @@ private fun Signed(sub: String) {
                     wsIndex = (wsIndex + 1) % wsCount
                     screen = Screen.List
                 },
+                onNewChat = { screen = Screen.NewChat },
                 onOpen = { screen = Screen.Open(it) },
             )
         }
         when (val s = screen) {
             Screen.List -> renderList(true)
+            Screen.NewChat -> key("newChat:$workspaceId") {
+                BackHandler { screen = Screen.List }
+                SwipeToDismissBox(
+                    state = rememberSwipeToDismissBoxState(),
+                    backgroundKey = "list:$workspaceId",
+                    contentKey = "newChat:$workspaceId",
+                    onDismissed = { screen = Screen.List },
+                ) { isBackground ->
+                    if (isBackground) renderList(false)
+                    else NewChatScreen(
+                        newChatState = newChatState,
+                        onPickStation = { screen = Screen.PickStation },
+                        onPickModel = { stationAddr ->
+                            screen = Screen.PickModel(stationAddr, "new", "选择模型", Screen.NewChat)
+                        },
+                        onCreated = { created -> screen = Screen.Open(created) },
+                        onCancel = { screen = Screen.List },
+                    )
+                }
+            }
+            Screen.PickStation -> key("pickStation:$workspaceId") {
+                BackHandler { screen = Screen.NewChat }
+                SwipeToDismissBox(
+                    state = rememberSwipeToDismissBoxState(),
+                    backgroundKey = "newChat:$workspaceId",
+                    contentKey = "pickStation:$workspaceId",
+                    onDismissed = { screen = Screen.NewChat },
+                ) { isBackground ->
+                    if (isBackground) Box(Modifier.fillMaxSize().background(Color.Black))
+                    else StationPickScreen(
+                        workspace = workspaceId,
+                        newChatState = newChatState,
+                        onDone = { screen = Screen.NewChat },
+                    )
+                }
+            }
+            is Screen.PickModel -> key("pickModel:${s.station}:${s.of}") {
+                BackHandler { screen = s.back }
+                SwipeToDismissBox(
+                    state = rememberSwipeToDismissBoxState(),
+                    backgroundKey = "back:${s.back}",
+                    contentKey = "pickModel:${s.station}:${s.of}",
+                    onDismissed = { screen = s.back },
+                ) { isBackground ->
+                    if (isBackground) Box(Modifier.fillMaxSize().background(Color.Black))
+                    else ModelPickScreen(
+                        station = s.station,
+                        of = s.of,
+                        title = s.title,
+                        onDone = { screen = s.back },
+                    )
+                }
+            }
             is Screen.Open -> key(s.chat.key) {
                 BackHandler { screen = Screen.List }
                 SwipeToDismissBox(
@@ -185,7 +244,14 @@ private fun Signed(sub: String) {
                     onDismissed = { screen = Screen.List },
                 ) { isBackground ->
                     if (isBackground) renderList(false)
-                    else ChatScreen(s.chat, onWrite = { screen = Screen.Write(s.chat) }, onDone = { screen = Screen.List })
+                    else ChatScreen(
+                        chat = s.chat,
+                        onWrite = { updated -> screen = Screen.Write(updated) },
+                        onPickModel = { updated, agentKey ->
+                            screen = Screen.PickModel(updated.station, "session:$agentKey", "调整模型", Screen.Open(updated))
+                        },
+                        onDone = { screen = Screen.List },
+                    )
                 }
             }
             is Screen.Write -> key("write:${s.chat.key}") {
@@ -291,11 +357,13 @@ private fun ListScreen(
     wsCount: Int,
     wsIndex: Int,
     chatsState: Pair<Any?, String?>,
+    newChatInfo: NewChatInfo?,
     listState: ScalingLazyListState,
     limit: Int,
     onLimit: (Int) -> Unit,
     active: Boolean,
     onSwitchWs: () -> Unit,
+    onNewChat: () -> Unit,
     onOpen: (Chat) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -311,6 +379,13 @@ private fun ListScreen(
     val chats = sorted.take(limit)
     val moreInCore = (value as? JSONObject)?.optLong("more", 0L) ?: 0L
     val hasMoreChats = sorted.size > limit || moreInCore > 0L
+    val newSummary = remember(newChatInfo) {
+        if (newChatInfo == null) ""
+        else listOfNotNull(
+            newChatInfo.station?.name?.let { if (newChatInfo.autoStation) "自动 · $it" else it },
+            newChatInfo.modelName.takeIf { it.isNotEmpty() },
+        ).joinToString(" · ")
+    }
     if (active) {
         LaunchedEffect(workspace) { Core.fire("client.focus", JSONObject().put("visible", true).put("focused", true).put("chat", JSONObject.NULL).put("workspace", workspace)) }
     }
@@ -325,6 +400,15 @@ private fun ListScreen(
                     border = ChipDefaults.outlinedChipBorder(borderColor = Line),
                 )
             }
+        }
+        item(key = "newChatBtn") {
+            Chip(
+                onClick = onNewChat,
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("新建对话", maxLines = 1) },
+                secondaryLabel = if (newSummary.isNotEmpty()) ({ Text(newSummary, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp) }) else null,
+                colors = ChipDefaults.primaryChipColors(backgroundColor = Orange),
+            )
         }
         if (topicErr != null) item { Note(topicErr, Amber) }
         else if (value == null) item { CircularProgressIndicator() }
@@ -389,9 +473,26 @@ private fun ChatChip(c: Chat, onClick: () -> Unit) {
 private val QUICK = listOf("行", "还是不行")
 
 @Composable
-private fun ChatScreen(chat: Chat, onWrite: () -> Unit, onDone: () -> Unit) {
-    val (chatVal, chatErr) = followState(JSONObject().put("topic", "chat").put("station", chat.station).put("thread", chat.thread))
+private fun ChatScreen(
+    chat: Chat,
+    onWrite: (Chat) -> Unit,
+    onPickModel: (Chat, String) -> Unit,
+    onDone: () -> Unit,
+) {
+    val chatTopic = remember(chat.station, chat.thread, chat.session) {
+        JSONObject().put("topic", "chat").put("station", chat.station).apply {
+            if (chat.thread > 0L) put("thread", chat.thread) else put("session", chat.session)
+        }
+    }
+    val (chatVal, chatErr) = followState(chatTopic)
     val opened = openedOf(chatVal)
+    val effectiveThread = if (chat.thread > 0L) chat.thread else (opened?.threadId ?: 0L)
+    val currentChat = remember(chat, effectiveThread, opened?.title) {
+        chat.copy(
+            thread = effectiveThread,
+            title = opened?.title?.ifEmpty { null } ?: chat.title,
+        )
+    }
     val working = opened?.working
     val doing = doingOf(follow(working?.let { JSONObject().put("topic", "agentCard").put("station", chat.station).put("key", it.first) }))
     var error by remember { mutableStateOf<String?>(null) }
@@ -404,26 +505,32 @@ private fun ChatScreen(chat: Chat, onWrite: () -> Unit, onDone: () -> Unit) {
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     val scope = rememberCoroutineScope()
     val list = rememberScalingLazyListState()
-    val lastSeq = opened?.messages?.lastOrNull()?.seq
+    val lastSeq = opened?.messages?.lastOrNull { !it.sending }?.seq
     val atEnd = opened?.newer != true
     val olderErrorText = olderErr ?: opened?.olderFailed?.takeIf { it.isNotEmpty() && opened.older == "failed" }
     // shown, its end in view: the core reads it as read, and keeps it current first
-    LaunchedEffect(chat.key, lastSeq, atEnd, scrollToEnd) {
-        val focus = JSONObject().put("station", chat.station).put("thread", chat.thread).put("end", atEnd)
-        if (atEnd && lastSeq != null) focus.put("seen", lastSeq)
-        Core.fire("client.focus", JSONObject().put("visible", true).put("focused", true).put("chat", focus))
-        if (opened != null && opened.messages.isNotEmpty() && atEnd && lastSeq != null) {
-            val shouldScroll = scrollToEnd || (seenMaxSeq != null && lastSeq > seenMaxSeq!!)
+    LaunchedEffect(chat.key, effectiveThread, lastSeq, atEnd, scrollToEnd, opened?.messages?.size) {
+        if (effectiveThread > 0L) {
+            val focus = JSONObject().put("station", chat.station).put("thread", effectiveThread).put("end", atEnd)
+            if (atEnd && lastSeq != null) focus.put("seen", lastSeq)
+            Core.fire("client.focus", JSONObject().put("visible", true).put("focused", true).put("chat", focus))
+        }
+        if (opened != null && opened.messages.isNotEmpty() && atEnd) {
+            val shouldScroll = scrollToEnd || (lastSeq != null && seenMaxSeq != null && lastSeq > seenMaxSeq!!)
             if (shouldScroll) {
                 val offset = 1 + (if (opened.more) 1 else 0) + (if (olderErrorText != null) 1 else 0)
                 list.scrollToItem(offset + opened.messages.size - 1)
                 scrollToEnd = false
             }
-            if (seenMaxSeq == null || lastSeq > seenMaxSeq!!) seenMaxSeq = lastSeq
+            if (lastSeq != null && (seenMaxSeq == null || lastSeq > seenMaxSeq!!)) seenMaxSeq = lastSeq
         }
     }
-    DisposableEffect(chat.key) {
-        onDispose { Core.fire("client.focus", JSONObject().put("left", JSONObject().put("station", chat.station).put("thread", chat.thread))) }
+    DisposableEffect(chat.key, effectiveThread) {
+        onDispose {
+            if (effectiveThread > 0L) {
+                Core.fire("client.focus", JSONObject().put("left", JSONObject().put("station", chat.station).put("thread", effectiveThread)))
+            }
+        }
     }
     LaunchedEffect(working != null) {
         while (working != null) {
@@ -443,9 +550,20 @@ private fun ChatScreen(chat: Chat, onWrite: () -> Unit, onDone: () -> Unit) {
             busy = null
         }
     }
+    fun sendTextParams(text: String): JSONObject = JSONObject().put("station", chat.station).put("text", text).apply {
+        if (effectiveThread > 0L) put("thread", effectiveThread) else put("session", chat.session)
+    }
+    val agent = opened?.agent
+    val modelSummary = remember(agent, chat.stationName) {
+        listOfNotNull(
+            agent?.model?.takeIf { it.isNotEmpty() } ?: agent?.runtime?.takeIf { it.isNotEmpty() }?.let { runtimeLabel(it) },
+            agent?.effort?.takeIf { it.isNotEmpty() },
+            chat.stationName.takeIf { it.isNotEmpty() },
+        ).joinToString(" · ")
+    }
     Page(list) {
         item { ListHeader { Text(opened?.title?.ifEmpty { null } ?: chat.title, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center) } }
-        if (opened?.more == true) {
+        if (opened?.more == true && effectiveThread > 0L) {
             val reading = loadingOlder || opened.older == "reading"
             item(key = "older") {
                 CompactChip(
@@ -454,7 +572,7 @@ private fun ChatScreen(chat: Chat, onWrite: () -> Unit, onDone: () -> Unit) {
                         olderErr = null
                         scope.launch {
                             try {
-                                Core.call("chat.older", JSONObject().put("station", chat.station).put("thread", chat.thread))
+                                Core.call("chat.older", JSONObject().put("station", chat.station).put("thread", effectiveThread))
                             } catch (e: Exception) {
                                 olderErr = e.message ?: "加载失败"
                             }
@@ -472,14 +590,14 @@ private fun ChatScreen(chat: Chat, onWrite: () -> Unit, onDone: () -> Unit) {
         if (chatErr != null) item { Note(chatErr, Amber) }
         else if (opened == null) item { CircularProgressIndicator() }
         for (e in opened?.messages.orEmpty()) item(key = "e${e.seq}") { EntryBubble(e) }
-        if (opened?.newer == true) {
+        if (opened?.newer == true && effectiveThread > 0L) {
             item(key = "latest") {
                 CompactChip(
                     onClick = {
                         loadingNewer = true
                         scope.launch {
                             try {
-                                Core.call("chat.latest", JSONObject().put("station", chat.station).put("thread", chat.thread))
+                                Core.call("chat.latest", JSONObject().put("station", chat.station).put("thread", effectiveThread))
                                 scrollToEnd = true
                             } catch (e: Exception) {
                                 error = e.message ?: "跳转失败"
@@ -495,14 +613,15 @@ private fun ChatScreen(chat: Chat, onWrite: () -> Unit, onDone: () -> Unit) {
             }
         }
         if (working != null) item(key = "working") { Working(((now - working.second).coerceAtLeast(0)) / 1000, doing) }
+        else if (opened?.pending == true) item { Note("正在创建会话…", Faint) }
         else if (!opened?.stateText.isNullOrEmpty() && opened?.options.isNullOrEmpty()) item { Note(opened!!.stateText, Faint) }
         error?.let { item { Note(it, Amber) } }
         busy?.let { item { Note("发送中：$it") } }
-        if (opened != null && opened.options.isNotEmpty()) {
+        if (opened != null && opened.options.isNotEmpty() && effectiveThread > 0L) {
             item { Section("等你选择", Amber) }
             for (o in opened.options.sortedBy { it.recommended }) item {
                 Chip(
-                    onClick = { act(o.label, "decision.answer", JSONObject().put("station", chat.station).put("thread", chat.thread).put("seq", opened.decisionSeq).put("option", o.label)) },
+                    onClick = { act(o.label, "decision.answer", JSONObject().put("station", chat.station).put("thread", effectiveThread).put("seq", opened.decisionSeq).put("option", o.label)) },
                     enabled = busy == null,
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text(o.label, maxLines = 2) },
@@ -516,7 +635,7 @@ private fun ChatScreen(chat: Chat, onWrite: () -> Unit, onDone: () -> Unit) {
         item { Section("回复", Faint) }
         item {
             Chip(
-                onClick = onWrite,
+                onClick = { onWrite(currentChat) },
                 enabled = busy == null,
                 label = { Text("写回复…") },
                 secondaryLabel = { Text("键盘或语音", fontSize = 11.sp) },
@@ -527,12 +646,24 @@ private fun ChatScreen(chat: Chat, onWrite: () -> Unit, onDone: () -> Unit) {
         for (pair in QUICK.chunked(2)) item {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
                 for (q in pair) CompactChip(
-                    onClick = { act(q, "chat.send", JSONObject().put("station", chat.station).put("thread", chat.thread).put("text", q)) },
+                    onClick = { act(q, "chat.send", sendTextParams(q)) },
                     enabled = busy == null,
                     label = { Text(q, maxLines = 1, fontSize = 12.sp) },
                     colors = ChipDefaults.outlinedChipColors(contentColor = Color.White),
                     border = ChipDefaults.outlinedChipBorder(borderColor = Line),
                     modifier = Modifier.weight(1f),
+                )
+            }
+        }
+        if (agent != null) {
+            item { Section("配置", Faint) }
+            item {
+                Chip(
+                    onClick = { onPickModel(currentChat, agent.key) },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("调整模型", maxLines = 1) },
+                    secondaryLabel = if (modelSummary.isNotEmpty()) ({ Text(modelSummary, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp) }) else null,
+                    colors = ChipDefaults.secondaryChipColors(),
                 )
             }
         }
@@ -571,8 +702,384 @@ private fun EntryBubble(e: Entry) {
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 4.dp).background(if (e.agent) Bubble else Mine, RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
     ) {
-        Text(e.author, fontSize = 10.sp, color = if (e.agent) Orange else Amber, fontWeight = FontWeight.Medium, maxLines = 1)
+        Text(
+            if (e.sending) "${e.author} · 发送中" else e.author,
+            fontSize = 10.sp,
+            color = if (e.sending) Faint else if (e.agent) Orange else Amber,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
         Text(e.text.take(800), fontSize = 13.sp, color = Color.White)
+    }
+}
+
+// --- new chat, station picker, model/runtime/effort picker ---
+
+@Composable
+private fun NewChatScreen(
+    newChatState: Pair<Any?, String?>,
+    onPickStation: () -> Unit,
+    onPickModel: (String) -> Unit,
+    onCreated: (Chat) -> Unit,
+    onCancel: () -> Unit,
+) {
+    val (rawVal, topicErr) = newChatState
+    val info = newChatOf(rawVal)
+    var text by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var creating by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val speech = remember {
+        Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
+    }
+    val canSpeak = remember { speech.resolveActivity(context.packageManager) != null }
+    val listen = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val said = r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        if (!said.isNullOrBlank()) text = if (text.isEmpty()) said else "$text $said"
+    }
+    fun start() {
+        val st = info?.station ?: return
+        if (creating) return
+        creating = true
+        error = null
+        val trimmed = text.trim()
+        scope.launch {
+            try {
+                val req = JSONObject().put("station", st.station)
+                if (info.next.isNotEmpty()) req.put("key", info.next)
+                val created = Core.call("newChat.create", req) as? JSONObject
+                val key = created?.optString("key").orEmpty()
+                if (key.isEmpty()) throw IllegalStateException("未返回新会话标识")
+                if (trimmed.isNotEmpty()) {
+                    Core.call("chat.send", JSONObject().put("station", st.station).put("session", key).put("text", trimmed))
+                }
+                onCreated(
+                    Chat(
+                        station = st.station,
+                        thread = 0L,
+                        title = "新对话",
+                        line = trimmed,
+                        tone = if (trimmed.isNotEmpty()) "busy" else "done",
+                        unread = false,
+                        pinned = false,
+                        stationName = st.name,
+                        session = key,
+                    ),
+                )
+            } catch (e: Exception) {
+                error = e.message ?: "新建对话失败"
+                creating = false
+            }
+        }
+    }
+    val stationText = when {
+        info == null -> "读取中…"
+        info.station == null -> "没有在线 Station"
+        info.autoStation -> "自动 · ${info.station.name}"
+        else -> info.station.name
+    }
+    val modelSummary = if (info == null || info.waiting) {
+        "读取中…"
+    } else {
+        listOfNotNull(
+            info.modelName.takeIf { it.isNotEmpty() },
+            if (info.showRuntime && info.runtime.isNotEmpty()) runtimeLabel(info.runtime) else null,
+            info.effort.takeIf { it.isNotEmpty() },
+        ).joinToString(" · ").ifEmpty { "默认模型" }
+    }
+    Page {
+        item { ListHeader { Text("新建对话", maxLines = 1) } }
+        if (topicErr != null) item { Note(topicErr, Amber) }
+        else if (info == null) item { CircularProgressIndicator() }
+        if (info != null) {
+            item {
+                Chip(
+                    onClick = onPickStation,
+                    enabled = !creating && !info.presetStations && (info.stations.isNotEmpty() || info.autoPoolCount > 0),
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Station", maxLines = 1) },
+                    secondaryLabel = { Text(stationText, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp) },
+                    colors = ChipDefaults.secondaryChipColors(),
+                )
+            }
+            item {
+                Chip(
+                    onClick = { info.station?.let { onPickModel(it.station) } },
+                    enabled = !creating && info.station != null && !info.waiting && !info.presetModel,
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("模型与深度", maxLines = 1) },
+                    secondaryLabel = { Text(modelSummary, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp) },
+                    colors = ChipDefaults.secondaryChipColors(),
+                )
+            }
+            if (info.problem.isNotEmpty()) item { Note(info.problem, Amber) }
+            item { Section("首条消息", Faint) }
+            item {
+                Box(
+                    Modifier.fillMaxWidth().padding(horizontal = 6.dp).background(Bubble, RoundedCornerShape(12.dp)).padding(10.dp),
+                ) {
+                    if (text.isEmpty()) Text("输入首条消息（可留空）", color = Faint, fontSize = 13.sp)
+                    BasicTextField(
+                        value = text,
+                        onValueChange = { text = it },
+                        textStyle = TextStyle(color = Color.White, fontSize = 14.sp),
+                        cursorBrush = SolidColor(Orange),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { start() }),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+            if (canSpeak) {
+                item {
+                    Chip(
+                        onClick = { listen.launch(speech) },
+                        enabled = !creating,
+                        label = { Text("语音输入") },
+                        colors = ChipDefaults.secondaryChipColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+            error?.let { item { Note(it, Amber) } }
+            item {
+                Chip(
+                    onClick = { start() },
+                    enabled = !creating && info.station != null && !info.waiting && info.problem.isEmpty(),
+                    label = { Text(if (creating) "创建中…" else if (text.isNotBlank()) "发送并新建" else "新建对话") },
+                    colors = ChipDefaults.primaryChipColors(backgroundColor = Orange),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+        item { CompactChip(onClick = onCancel, label = { Text("取消", fontSize = 12.sp) }, colors = ChipDefaults.childChipColors(contentColor = Faint)) }
+    }
+}
+
+@Composable
+private fun StationPickScreen(
+    workspace: String,
+    newChatState: Pair<Any?, String?>,
+    onDone: () -> Unit,
+) {
+    val (rawVal, topicErr) = newChatState
+    val info = newChatOf(rawVal)
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    fun pick(params: JSONObject) {
+        if (busy) return
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                Core.call("newChat.pick", params.put("scope", workspace))
+                onDone()
+            } catch (e: Exception) {
+                error = e.message ?: "切换失败"
+                busy = false
+            }
+        }
+    }
+    Page {
+        item { ListHeader { Text("选择 Station", maxLines = 1) } }
+        if (topicErr != null) item { Note(topicErr, Amber) }
+        else if (info == null) item { CircularProgressIndicator() }
+        error?.let { item { Note(it, Amber) } }
+        if (info != null) {
+            if (info.autoPoolCount > 0 && !info.presetStations) {
+                item(key = "auto") {
+                    Chip(
+                        onClick = { pick(JSONObject().put("autoStation", true)) },
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("自动分配", maxLines = 1) },
+                        secondaryLabel = { Text("${info.autoPoolCount} 台在线机器", fontSize = 11.sp) },
+                        colors = if (info.autoStation) ChipDefaults.primaryChipColors(backgroundColor = Orange) else ChipDefaults.secondaryChipColors(),
+                    )
+                }
+            }
+            if (info.stations.isEmpty()) {
+                item { Note("当前没有在线 Station", Amber) }
+            }
+            for (st in info.stations) {
+                val selected = !info.autoStation && info.station?.id == st.id
+                item(key = "st:${st.id}") {
+                    Chip(
+                        onClick = { pick(JSONObject().put("station", st.id)) },
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(st.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        secondaryLabel = { Text(if (selected) "当前选中" else if (st.online) "在线" else "离线", fontSize = 11.sp) },
+                        colors = if (selected) ChipDefaults.primaryChipColors(backgroundColor = Orange) else ChipDefaults.secondaryChipColors(),
+                    )
+                }
+            }
+        }
+        item { CompactChip(onClick = onDone, label = { Text("返回", fontSize = 12.sp) }, colors = ChipDefaults.childChipColors(contentColor = Faint)) }
+    }
+}
+
+@Composable
+private fun ModelPickScreen(
+    station: String,
+    of: String,
+    title: String,
+    onDone: () -> Unit,
+) {
+    LaunchedEffect(station, of) {
+        runCatching { Core.call("pick.set", JSONObject().put("station", station).put("of", of).put("open", true)) }
+    }
+    val (pickVal, pickErr) = followState(JSONObject().put("topic", "pick").put("station", station).put("of", of))
+    val pick = pickOf(pickVal)
+    var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    fun draftSet(extra: JSONObject) {
+        if (saving) return
+        error = null
+        scope.launch {
+            try {
+                Core.call("pick.set", extra.put("station", station).put("of", of))
+            } catch (e: Exception) {
+                error = e.message ?: "设置失败"
+            }
+        }
+    }
+    fun save(extra: JSONObject = JSONObject()) {
+        if (saving) return
+        saving = true
+        error = null
+        scope.launch {
+            try {
+                Core.call("pick.save", extra.put("station", station).put("of", of))
+                onDone()
+            } catch (e: Exception) {
+                error = e.message ?: "保存失败"
+                saving = false
+            }
+        }
+    }
+    Page {
+        item { ListHeader { Text(title, maxLines = 1) } }
+        if (pickErr != null) item { Note(pickErr, Amber) }
+        else if (pick == null) item { CircularProgressIndicator() }
+        error?.let { item { Note(it, Amber) } }
+        if (pick != null) {
+            val currentLine = listOfNotNull(
+                pick.modelText.takeIf { it.isNotEmpty() },
+                pick.draftRuntime.takeIf { it.isNotEmpty() }?.let { runtimeLabel(it) },
+                pick.draftEffort.takeIf { it.isNotEmpty() } ?: if (pick.efforts.isNotEmpty()) "默认深度" else null,
+            ).joinToString(" · ")
+            if (currentLine.isNotEmpty()) item { Note(currentLine, Color.White) }
+            if (pick.safeModeBlock.isNotEmpty()) item { Note(pick.safeModeBlock, Amber) }
+            item(key = "saveTop") {
+                Chip(
+                    onClick = { save() },
+                    enabled = pick.changed && !saving,
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text(if (saving) "保存中…" else if (pick.changed) "应用配置" else "当前已生效") },
+                    colors = if (pick.changed) ChipDefaults.primaryChipColors(backgroundColor = Orange)
+                    else ChipDefaults.outlinedChipColors(contentColor = Faint),
+                    border = if (pick.changed) ChipDefaults.chipBorder() else ChipDefaults.outlinedChipBorder(borderColor = Line),
+                )
+            }
+            if (pick.combos.isNotEmpty()) {
+                item { Section("常用", Faint) }
+                for ((idx, c) in pick.combos.take(5).withIndex()) {
+                    item(key = "combo:$idx:${c.model}:${c.runtime}:${c.effort}") {
+                        Chip(
+                            onClick = {
+                                val p = JSONObject().put("model", c.model)
+                                if (c.runtime.isNotEmpty()) p.put("runtime", c.runtime)
+                                p.put("effort", c.effort.ifEmpty { JSONObject.NULL })
+                                save(p)
+                            },
+                            enabled = !saving,
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text(c.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            secondaryLabel = if (c.text.isNotEmpty()) ({ Text(c.text, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp) }) else null,
+                            colors = if (c.selected) ChipDefaults.primaryChipColors(backgroundColor = Orange) else ChipDefaults.secondaryChipColors(),
+                        )
+                    }
+                }
+            }
+            if (!pick.runtimeFixed && pick.runtimes.size > 1) {
+                item { Section("运行时", Faint) }
+                for (pair in pick.runtimes.chunked(2)) {
+                    item(key = "rt:${pair.joinToString(",")}") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
+                            for (rt in pair) {
+                                val selected = rt == pick.draftRuntime
+                                CompactChip(
+                                    onClick = { draftSet(JSONObject().put("runtime", rt)) },
+                                    enabled = !saving,
+                                    label = { Text(runtimeLabel(rt), maxLines = 1, fontSize = 11.sp) },
+                                    colors = if (selected) ChipDefaults.primaryChipColors(backgroundColor = Orange)
+                                    else ChipDefaults.outlinedChipColors(contentColor = Color.White),
+                                    border = if (selected) ChipDefaults.chipBorder() else ChipDefaults.outlinedChipBorder(borderColor = Line),
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            if (pick.efforts.isNotEmpty()) {
+                item { Section("思考深度", Faint) }
+                val allEfforts = listOf("") + pick.efforts
+                for (pair in allEfforts.chunked(2)) {
+                    item(key = "eff:${pair.joinToString(",")}") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
+                            for (eff in pair) {
+                                val selected = eff == pick.draftEffort
+                                CompactChip(
+                                    onClick = { draftSet(JSONObject().put("effort", eff.ifEmpty { JSONObject.NULL })) },
+                                    enabled = !saving,
+                                    label = { Text(if (eff.isEmpty()) "默认" else eff, maxLines = 1, fontSize = 11.sp) },
+                                    colors = if (selected) ChipDefaults.primaryChipColors(backgroundColor = Orange)
+                                    else ChipDefaults.outlinedChipColors(contentColor = Color.White),
+                                    border = if (selected) ChipDefaults.chipBorder() else ChipDefaults.outlinedChipBorder(borderColor = Line),
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            if (pick.options.isNotEmpty()) {
+                item { Section("模型", Faint) }
+                val ordered = pick.options.sortedByDescending { it.liked }
+                for (o in ordered) {
+                    val selected = o.model == pick.draftModel
+                    item(key = "m:${o.model}") {
+                        Chip(
+                            onClick = { draftSet(JSONObject().put("model", o.model)) },
+                            enabled = !saving,
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text((if (o.liked) "★ " else "") + o.shortName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            secondaryLabel = if (o.usualText.isNotEmpty()) ({ Text(o.usualText, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp) }) else null,
+                            colors = if (selected) ChipDefaults.primaryChipColors(backgroundColor = Orange) else ChipDefaults.secondaryChipColors(),
+                        )
+                    }
+                }
+            }
+            if (pick.changed) {
+                item(key = "saveBottom") {
+                    Chip(
+                        onClick = { save() },
+                        enabled = !saving,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(if (saving) "保存中…" else "应用配置") },
+                        colors = ChipDefaults.primaryChipColors(backgroundColor = Orange),
+                    )
+                }
+            }
+        }
+        item { CompactChip(onClick = onDone, label = { Text("返回", fontSize = 12.sp) }, colors = ChipDefaults.childChipColors(contentColor = Faint)) }
     }
 }
 
@@ -602,7 +1109,10 @@ private fun WriteScreen(chat: Chat, onDone: () -> Unit) {
         sending = true
         scope.launch {
             try {
-                Core.call("chat.send", JSONObject().put("station", chat.station).put("thread", chat.thread).put("text", t))
+                val params = JSONObject().put("station", chat.station).put("text", t).apply {
+                    if (chat.thread > 0L) put("thread", chat.thread) else put("session", chat.session)
+                }
+                Core.call("chat.send", params)
                 onDone()
             } catch (e: Exception) {
                 error = e.message
