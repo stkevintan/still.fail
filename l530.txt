@@ -1,0 +1,1 @@
+  assert.ok(sent.find((s) => s.method === "Runtime.evaluate")!.params.expression.endsWith(`"https://github.com", true)`));
