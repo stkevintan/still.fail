@@ -3801,6 +3801,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "stillfail-watch"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "iroh",
+ "iroh-mainline-address-lookup",
+ "jni 0.21.1",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "strum"
 version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

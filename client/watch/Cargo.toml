@@ -1,0 +1,21 @@
+[package]
+name = "stillfail-watch"
+description = "The watch app's link to stations (apps/watch): an iroh endpoint and the station's admin protocol (station/src/mesh/serve.ts) behind a few JNI calls, for a client without the TypeScript core."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "stillfail_watch"
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros", "io-util"] }
+serde_json = "1"
+hex = "0.4"
+iroh = { version = "=1.0.3" }
+iroh-mainline-address-lookup = "=0.5.0"
+jni = { version = "0.21", default-features = false }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

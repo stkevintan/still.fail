@@ -1,0 +1,208 @@
+package fail.still.watch
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+
+data class Station(val id: String, val name: String)
+
+data class Option(val label: String, val detail: String, val close: Boolean, val recommended: Boolean)
+
+/** A chat as a station's `GET /chats` row has it (station/src/read/views.ts), what the watch shows of it. */
+data class Chat(
+    val station: Station,
+    val thread: Long,
+    val title: String,
+    val last: String,
+    val lastAuthor: String,
+    val lastSeq: Long,
+    val at: Long,
+    val unread: Boolean,
+    val mine: Boolean,
+    /** Waiting on a person: a card, or an agent's need. */
+    val waiting: Boolean,
+    val ask: String,
+    val cardSeq: Long,
+    val cardMessage: JSONObject?,
+    val options: List<Option>,
+    val working: Boolean,
+) {
+    val key: String get() = "${station.id}/$thread"
+}
+
+data class Entry(val n: Long, val author: String, val agent: Boolean, val text: String, val at: Long)
+
+/** The app's state of the account and its stations; every call blocks (IO threads). */
+class Still(context: Context) {
+    val store = Store(context)
+    val cloud = Cloud(store)
+    private val device: String by lazy { Native.publicKey(store.deviceKey) }
+
+    fun stations(): List<Station> {
+        if (store.stations == null) cloud.loadWorkspace()
+        val a = JSONArray(store.stations ?: "[]")
+        return (0 until a.length()).map { a.getJSONObject(it) }.map { Station(it.getString("id"), it.optString("name")) }
+    }
+
+    private fun ready(): String {
+        val credential = cloud.credential(device)
+        Native.start(store.deviceKey, store.relays ?: "{}")
+        return credential
+    }
+
+    /** A request to a station, its credential renewed once if the station refuses it. */
+    private fun call(station: Station, method: String, path: String, body: JSONObject? = null): Reply {
+        var credential = ready()
+        val reply = try {
+            Native.call(station.id, credential, method, "/admin/api$path", body?.toString())
+        } catch (e: IOException) {
+            if (e.message?.contains("credential refused") != true) throw IOException("${station.name}: ${e.message}")
+            credential = cloud.credential(device, again = true)
+            Native.reset()
+            Native.call(station.id, credential, method, "/admin/api$path", body?.toString())
+        }
+        if (reply.status !in 200..299) {
+            val why = runCatching { JSONObject(reply.text).optString("error") }.getOrNull().orEmpty()
+            throw IOException("${station.name}: ${reply.status} ${why.ifEmpty { reply.text.take(100) }}")
+        }
+        return reply
+    }
+
+    /** Every station's chats: waiting on a person first, then unread, then the latest. Stations not reached are left out. */
+    fun chats(): Pair<List<Chat>, List<String>> {
+        val out = mutableListOf<Chat>()
+        val failed = mutableListOf<String>()
+        for (s in stations()) {
+            try {
+                val rows = JSONArray(call(s, "GET", "/chats").text)
+                for (i in 0 until rows.length()) chatOf(s, rows.getJSONObject(i))?.let(out::add)
+            } catch (e: Exception) {
+                failed += e.message ?: s.name
+            }
+        }
+        out.sortWith(compareByDescending<Chat> { it.waiting }.thenByDescending { it.unread }.thenByDescending { it.at })
+        return out to failed
+    }
+
+    /** The chat as its station has it now (its own station alone is asked). */
+    fun chat(chat: Chat): Chat? {
+        val rows = JSONArray(call(chat.station, "GET", "/chats").text)
+        for (i in 0 until rows.length()) {
+            val r = rows.getJSONObject(i)
+            if (r.optLong("thread") == chat.thread) return chatOf(chat.station, r)
+        }
+        return null
+    }
+
+    /** The chat's latest messages (its latest entries, what is not a message left out), oldest first. */
+    fun entries(chat: Chat, limit: Int = 30): List<Entry> {
+        val j = JSONObject(call(chat.station, "GET", "/threads/${chat.thread}/entries?limit=$limit").text)
+        val a = j.getJSONArray("entries")
+        return (0 until a.length()).map { a.getJSONObject(it) }
+            .filter { it.optString("kind") == "message" && it.optString("text").isNotBlank() }
+            .map {
+                val agent = it.optString("authorKind") == "agent"
+                val name = it.optString("authorName").takeIf { n -> n.isNotEmpty() && n != "null" }
+                    ?: if (agent) agentName(it.optJSONObject("agentIdentity")) else it.optString("author")
+                Entry(it.optLong("n"), name, agent, plain(it.optString("text")), it.optLong("at"))
+            }
+    }
+
+    fun send(chat: Chat, text: String) {
+        call(chat.station, "POST", "/threads/${chat.thread}/messages", JSONObject().put("text", text).put("attachments", JSONObject.NULL).put("quotes", JSONObject.NULL).put("client", "watch ${BuildConfig.VERSION_NAME}"))
+    }
+
+    /** Answers the chat's options card as the core's decision.answer does (client/core-ts/src/views/calls.ts). */
+    fun answer(chat: Chat, option: Option) {
+        if (option.close) {
+            call(chat.station, "PUT", "/threads/${chat.thread}/closed-card", JSONObject().put("n", chat.cardSeq).put("option", option.label))
+            return
+        }
+        val m = chat.cardMessage ?: JSONObject()
+        val quote = JSONObject()
+            .put("author", m.optString("authorName").takeIf { it.isNotEmpty() && it != "null" } ?: "agent")
+            .put("text", m.optString("text"))
+            .put("comment", "")
+            .put("role", "agent")
+            .put("ts", m.optString("ts"))
+        call(chat.station, "POST", "/threads/${chat.thread}/messages", JSONObject().put("text", option.label).put("attachments", JSONObject.NULL).put("quotes", JSONArray().put(quote)).put("client", "watch ${BuildConfig.VERSION_NAME}"))
+    }
+
+    fun markRead(chat: Chat) {
+        runCatching { call(chat.station, "PUT", "/threads/${chat.thread}/read", JSONObject().put("n", chat.lastSeq)) }
+    }
+
+    fun signOut() {
+        cloud.signOut()
+        store.signOut()
+        runCatching { Native.reset() }
+    }
+
+    private fun chatOf(station: Station, r: JSONObject): Chat? {
+        if (r.has("archived") || r.optLong("thread", 0) == 0L) return null
+        val last = r.optJSONObject("last")
+        val card = r.optJSONObject("card")?.takeIf { !it.optBoolean("dismissed") }
+        val need = r.optJSONObject("need")?.takeIf { !it.optBoolean("dismissed") }
+        val asking = card ?: need
+        val options = mutableListOf<Option>()
+        val decision = r.optJSONObject("decision")
+        val opts = decision?.optJSONArray("options")
+        if (card != null && opts != null) for (i in 0 until opts.length()) {
+            val o = opts.optJSONObject(i) ?: continue
+            val label = o.optString("label")
+            if (label.isNotEmpty()) options += Option(label, o.optString("detail"), o.optString("action") == "close", o.optBoolean("recommended"))
+        }
+        options.sortBy { it.recommended }
+        val agents = r.optJSONArray("agents")
+        var working = false
+        if (agents != null) for (i in 0 until agents.length()) {
+            val p = agents.optJSONObject(i)?.optString("process")
+            if (p == "running") working = true
+        }
+        val lastText = plain(last?.optString("text").orEmpty())
+        // The sidebar's title: the chat's own, else the one made for it, else its first words.
+        val named = r.optJSONObject("named")
+        val t = named?.optJSONObject("thread")
+        fun text(o: JSONObject?, k: String) = o?.optString(k)?.takeIf { it.isNotBlank() && it != "null" }
+        val title = text(r, "title") ?: text(t, "title") ?: text(t, "autoTitle") ?: text(named, "firstText")?.take(24)
+            ?: lastText.take(24).ifBlank { "对话 ${r.optLong("thread")}" }
+        val lastAuthor = if (last?.optString("authorKind") == "agent") agentName(last.optJSONObject("agentIdentity")) else last?.optString("authorName").orEmpty()
+        return Chat(
+            station = station,
+            thread = r.optLong("thread"),
+            title = title,
+            last = lastText,
+            lastAuthor = lastAuthor,
+            lastSeq = last?.optLong("seq") ?: 0,
+            at = r.optLong("lastActiveAt"),
+            unread = r.optBoolean("unread"),
+            mine = r.optBoolean("mine"),
+            waiting = asking != null,
+            ask = plain(asking?.optJSONObject("message")?.optString("text").orEmpty()),
+            cardSeq = card?.optLong("seq") ?: 0,
+            cardMessage = card?.optJSONObject("message"),
+            options = options,
+            working = working,
+        )
+    }
+
+    companion object {
+        @Volatile private var one: Still? = null
+        fun of(context: Context): Still = one ?: synchronized(this) { one ?: Still(context.applicationContext).also { one = it } }
+
+        fun agentName(identity: JSONObject?): String {
+            val model = identity?.optString("model").orEmpty()
+            return if (model.isEmpty() || model == "null") "agent" else model
+        }
+
+        /** Markdown made readable on a small face: marks taken off, links as their words, whitespace collapsed a bit. */
+        fun plain(md: String): String = md
+            .replace(Regex("```[a-zA-Z0-9]*\\n?"), "")
+            .replace(Regex("\\[([^\\]]+)]\\([^)]+\\)"), "$1")
+            .replace(Regex("[*_`]{1,3}"), "")
+            .replace(Regex("^#{1,6}\\s*", RegexOption.MULTILINE), "")
+            .replace(Regex("\\n{3,}"), "\n\n")
+            .trim()
+    }
+}
