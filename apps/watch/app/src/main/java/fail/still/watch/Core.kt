@@ -30,8 +30,10 @@ object Core {
 
     class Topic internal constructor(val id: Long) {
         internal val flow = MutableStateFlow<Any?>(null)
+        internal val err = MutableStateFlow<String?>(null)
         /** The topic's value as the core last said it (JSONObject / JSONArray), null until it has one. */
         val value: StateFlow<Any?> get() = flow
+        val error: StateFlow<String?> get() = err
         internal var current: Any? = null
 
         fun close() {
@@ -83,7 +85,6 @@ object Core {
     fun subscribe(topic: JSONObject): Topic {
         val t = Topic(next.getAndIncrement())
         topics[t.id] = t
-        Log.d(TAG, "sub ${t.id}: $topic")
         send(JSONObject().put("id", t.id).put("subscribe", topic))
         return t
     }
@@ -113,32 +114,29 @@ object Core {
             else a.complete(m.opt("ok"))
             return
         }
-        val t = topics[id] ?: run {
-            Log.d(TAG, "unmatched $id (${json.size}B): ${m.opt("error") ?: ""}")
-            return
-        }
+        val t = topics[id] ?: return
         synchronized(t) {
             when {
                 m.has("value") -> {
-                    Log.d(TAG, "topic $id value (${json.size}B)")
                     t.current = m.opt("value")
+                    t.err.value = null
                 }
                 m.has("delta") -> {
                     val ops = m.optJSONArray("delta") ?: return
-                    Log.d(TAG, "topic $id delta (${ops.length()} ops)")
                     // a copy changed, so what was handed out before stays as it was
                     var v = copy(t.current)
                     for (i in 0 until ops.length()) v = apply(v, ops.optJSONObject(i))
                     t.current = v
+                    t.err.value = null
                 }
                 m.has("error") -> {
-                    Log.w(TAG, "topic $id error: ${m.opt("error")}")
+                    val e = m.optJSONObject("error")
+                    val msg = e?.optString("message")?.ifEmpty { null } ?: m.opt("error")?.toString() ?: "error"
+                    Log.w(TAG, "topic $id error: $msg")
                     t.current = null
+                    t.err.value = msg
                 }
-                else -> {
-                    Log.d(TAG, "topic $id other: ${String(json, Charsets.UTF_8).take(200)}")
-                    return
-                }
+                else -> return
             }
             t.flow.value = t.current
         }

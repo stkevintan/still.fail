@@ -87,14 +87,17 @@ private sealed interface Screen {
     data class Write(val chat: Chat) : Screen
 }
 
-/** A topic followed while the composable that asks for it is shown: its value, null until the core says one. */
+/** A topic followed while the composable that asks for it is shown: its value and error. */
 @Composable
-private fun follow(topic: JSONObject?): Any? {
+private fun followState(topic: JSONObject?): Pair<Any?, String?> {
     val key = topic?.toString()
     val sub = remember(key) { topic?.let { Core.subscribe(it) } }
     DisposableEffect(key) { onDispose { sub?.close() } }
-    return sub?.value?.collectAsState()?.value
+    return (sub?.value?.collectAsState()?.value) to (sub?.error?.collectAsState()?.value)
 }
+
+@Composable
+private fun follow(topic: JSONObject?): Any? = followState(topic).first
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -132,15 +135,26 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun Signed(sub: String) {
     var screen by remember { mutableStateOf<Screen>(Screen.List) }
+    var wsIndex by remember { mutableStateOf(0) }
     val workspaces = follow(JSONObject().put("topic", "workspaces")) as? JSONArray
     val mine = (0 until (workspaces?.length() ?: 0)).map { workspaces!!.getJSONObject(it) }.firstOrNull { it.optJSONObject("account")?.optString("sub") == sub }
-    val workspace = mine?.optJSONArray("workspaces")?.optJSONObject(0)
+    val wsArray = mine?.optJSONArray("workspaces")
+    val wsCount = wsArray?.length() ?: 0
+    val workspace = if (wsCount > 0) wsArray!!.optJSONObject(wsIndex % wsCount) else null
     if (workspace == null) {
         Page { item { CircularProgressIndicator() }; item { Note(if (mine != null && mine.optBoolean("loaded")) "这个账号还没有 workspace" else "正在读取 workspace…") } }
         return
     }
     when (val s = screen) {
-        Screen.List -> ListScreen(sub, workspace.optString("id"), workspace.optString("name")) { screen = Screen.Open(it) }
+        Screen.List -> ListScreen(
+            sub = sub,
+            workspace = workspace.optString("id"),
+            name = workspace.optString("name"),
+            wsCount = wsCount,
+            wsIndex = wsIndex % wsCount,
+            onSwitchWs = { wsIndex = (wsIndex + 1) % wsCount },
+            onOpen = { screen = Screen.Open(it) },
+        )
         is Screen.Open -> {
             BackHandler { screen = Screen.List }
             ChatScreen(s.chat, onWrite = { screen = Screen.Write(s.chat) }, onDone = { screen = Screen.List })
@@ -232,17 +246,40 @@ private fun qrOf(text: String, size: Int): Bitmap {
 // --- the chats: the core's sidebar for the workspace, waiting on you first ---
 
 @Composable
-private fun ListScreen(sub: String, workspace: String, name: String, onOpen: (Chat) -> Unit) {
+private fun ListScreen(
+    sub: String,
+    workspace: String,
+    name: String,
+    wsCount: Int,
+    wsIndex: Int,
+    onSwitchWs: () -> Unit,
+    onOpen: (Chat) -> Unit,
+) {
     val scope = rememberCoroutineScope()
-    val value = follow(JSONObject().put("topic", "chats").put("scope", workspace).put("mine", false))
+    val (value, topicErr) = followState(JSONObject().put("topic", "chats").put("scope", workspace).put("mine", false))
     val all = chatsOf(value)
-    val chats = all.sortedWith(compareByDescending<Chat> { it.waiting }.thenByDescending { it.tone == "alert" }.thenByDescending { it.unread })
-        .filter { it.waiting || it.unread || it.mine || it.working }
-        .take(30)
-    LaunchedEffect(Unit) { Core.fire("client.focus", JSONObject().put("visible", true).put("focused", true).put("chat", JSONObject.NULL).put("workspace", workspace)) }
+    val chats = all.sortedWith(
+        compareByDescending<Chat> { it.waiting }
+            .thenByDescending { it.tone == "alert" }
+            .thenByDescending { it.working }
+            .thenByDescending { it.unread }
+            .thenByDescending { it.pinned },
+    ).take(30)
+    LaunchedEffect(workspace) { Core.fire("client.focus", JSONObject().put("visible", true).put("focused", true).put("chat", JSONObject.NULL).put("workspace", workspace)) }
     Page {
-        item { ListHeader { Text(name.ifEmpty { "still.fail" }, maxLines = 1) } }
-        if (value == null) item { CircularProgressIndicator() }
+        item { ListHeader { Text(name.ifEmpty { "still.fail" }, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
+        if (wsCount > 1) {
+            item {
+                CompactChip(
+                    onClick = onSwitchWs,
+                    label = { Text("切换空间 (${wsIndex + 1}/$wsCount)", fontSize = 11.sp) },
+                    colors = ChipDefaults.outlinedChipColors(contentColor = Faint),
+                    border = ChipDefaults.outlinedChipBorder(borderColor = Line),
+                )
+            }
+        }
+        if (topicErr != null) item { Note(topicErr, Amber) }
+        else if (value == null) item { CircularProgressIndicator() }
         (value as? JSONObject)?.optJSONObject("trouble")?.optString("text")?.takeIf { it.isNotEmpty() }?.let { item { Note(it, Amber) } }
         if (value != null && chats.isEmpty()) item { Note("没有对话") }
         for (c in chats) item(key = c.key) { ChatChip(c) { onOpen(c) } }
@@ -285,7 +322,8 @@ private val QUICK = listOf("继续", "好的", "还是不行")
 
 @Composable
 private fun ChatScreen(chat: Chat, onWrite: () -> Unit, onDone: () -> Unit) {
-    val opened = openedOf(follow(JSONObject().put("topic", "chat").put("station", chat.station).put("thread", chat.thread)))
+    val (chatVal, chatErr) = followState(JSONObject().put("topic", "chat").put("station", chat.station).put("thread", chat.thread))
+    val opened = openedOf(chatVal)
     val working = opened?.working
     val doing = doingOf(follow(working?.let { JSONObject().put("topic", "agentCard").put("station", chat.station).put("key", it.first) }))
     var error by remember { mutableStateOf<String?>(null) }
@@ -324,7 +362,8 @@ private fun ChatScreen(chat: Chat, onWrite: () -> Unit, onDone: () -> Unit) {
     }
     Page(list) {
         item { ListHeader { Text(opened?.title?.ifEmpty { null } ?: chat.title, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center) } }
-        if (opened == null) item { CircularProgressIndicator() }
+        if (chatErr != null) item { Note(chatErr, Amber) }
+        else if (opened == null) item { CircularProgressIndicator() }
         for (e in opened?.messages.orEmpty()) item(key = "e${e.seq}") { EntryBubble(e) }
         if (working != null) item(key = "working") { Working(((now - working.second).coerceAtLeast(0)) / 1000, doing) }
         else if (!opened?.stateText.isNullOrEmpty() && opened?.options.isNullOrEmpty()) item { Note(opened!!.stateText, Faint) }

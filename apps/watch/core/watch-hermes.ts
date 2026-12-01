@@ -5,5 +5,5 @@
 import { takeClock } from "../../mbui/core/clock.ts";
 import { startHermes } from "@core/hosts/hermes-start.ts";
 
-startHermes([], "watch");
+startHermes("watch");
 takeClock();

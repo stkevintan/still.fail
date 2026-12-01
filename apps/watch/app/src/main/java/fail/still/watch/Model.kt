@@ -18,7 +18,7 @@ data class Chat(
     /** alert | wait | busy | done | … (ChatItem `tone`). */
     val tone: String,
     val unread: Boolean,
-    val mine: Boolean,
+    val pinned: Boolean,
 ) {
     val key: String get() = "$station/$thread"
     val waiting: Boolean get() = tone == "wait"
@@ -45,22 +45,31 @@ private fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList
 fun chatsOf(value: Any?): List<Chat> {
     val v = value as? JSONObject ?: return emptyList()
     return v.optJSONArray("days").objects().flatMap { it.optJSONArray("items").objects() }.mapNotNull { r ->
+        if (r.optBoolean("hidden")) return@mapNotNull null
         val thread = r.optLong("thread", 0)
         if (thread == 0L) return@mapNotNull null
         val last = r.optJSONObject("last")
         val line = r.str("stateText").ifEmpty { last?.str("preview").orEmpty() }.ifEmpty { last?.str("text").orEmpty() }
-        Chat(r.str("station"), thread, r.str("title").ifEmpty { "对话 $thread" }, plain(line), r.str("tone"), r.optBoolean("unread"), r.optBoolean("mine"))
+        Chat(r.str("station"), thread, r.str("title").ifEmpty { "对话 $thread" }, plain(line), r.str("tone"), r.optBoolean("unread"), r.optBoolean("pinned"))
     }
 }
 
 /** The `chat` topic's value (ChatView). */
 fun openedOf(value: Any?): Opened? {
     val v = value as? JSONObject ?: return null
-    val messages = v.optJSONArray("messages").objects().filter { !it.optBoolean("system") || it.str("text").isNotBlank() }.map { m ->
+    val messages = v.optJSONArray("messages").objects().mapNotNull { m ->
         val agent = m.str("authorKind") == "agent"
-        val name = m.str("authorName").ifEmpty { if (agent) m.str("authorModel").ifEmpty { "agent" } else m.str("author") }
-        Entry(m.optLong("seq"), name, agent, plain(m.str("text")))
-    }.filter { it.text.isNotBlank() }
+        val by = m.optJSONObject("by")
+        val name = by?.str("name").orEmpty().ifEmpty { by?.str("agent").orEmpty() }
+            .ifEmpty { if (agent) "agent" else m.str("author") }
+        val text = if (m.optBoolean("system")) {
+            m.optJSONObject("notice")?.str("words").orEmpty().ifEmpty { m.str("text") }
+        } else {
+            m.str("text")
+        }
+        val cleaned = plain(text)
+        if (cleaned.isBlank()) null else Entry(m.optLong("seq"), name, agent, cleaned)
+    }
     val decision = v.optJSONObject("decision")?.takeIf { !it.optBoolean("dismissed") }
     val options = decision?.optJSONArray("options").objects().map { Option(it.str("label"), it.str("detail"), it.optBoolean("recommended")) }
     var working: Pair<String, Long>? = null

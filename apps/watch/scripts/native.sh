@@ -57,7 +57,7 @@ for abi in "${abis[@]}"; do
 done
 
 # the core, its watch entry, as the mbui app's is made (apps/mbui/scripts/core.sh hermes)
-(cd "$root/apps/mbui" && EMBER=$root ENTRY=$here/core/watch-hermes.ts scripts/core.sh hermes)
+(cd "$root/apps/mbui" && SF_SRC=$root ENTRY=$here/core/watch-hermes.ts scripts/core.sh hermes)
 mkdir -p "$here/app/src/main/assets"
 cp "$root/apps/mbui/out/core/core.hbc" "$here/app/src/main/assets/core.hbc"
 ls -l "$here/app/src/main/assets/core.hbc"
