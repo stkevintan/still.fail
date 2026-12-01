@@ -14,12 +14,14 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,6 +53,7 @@ import androidx.wear.compose.foundation.lazy.ScalingLazyColumn
 import androidx.wear.compose.foundation.lazy.rememberScalingLazyListState
 import androidx.wear.compose.material.Chip
 import androidx.wear.compose.material.ChipDefaults
+import androidx.wear.compose.material.CompactChip
 import androidx.wear.compose.material.CircularProgressIndicator
 import androidx.wear.compose.material.ListHeader
 import androidx.wear.compose.material.MaterialTheme
@@ -104,7 +107,7 @@ class MainActivity : ComponentActivity() {
                     }
                     is Screen.Write -> {
                         BackHandler { screen = Screen.Open(s.chat) }
-                        WriteScreen(still, s.chat, onSent = { screen = Screen.Open(s.chat) })
+                        WriteScreen(still, s.chat, onSent = { screen = Screen.Open(s.chat) }, onCancel = { screen = Screen.Open(s.chat) })
                     }
                 }
             }
@@ -271,9 +274,11 @@ private fun ChatChip(c: Chat, onClick: () -> Unit) {
     )
 }
 
-// --- one chat: its latest messages, its card's options, quick replies ---
+// --- one chat: its latest messages, what its agent is doing, its card's options, quick replies ---
 
-private val QUICK = listOf("继续", "好的", "先停一下")
+private val QUICK = listOf("继续", "好的", "还是不行")
+private val Line = Color(0xFF3C4043)
+private val Faint = Color(0xFF9AA0A6)
 
 @Composable
 private fun ChatScreen(still: Still, start: Chat, onWrite: () -> Unit, onDone: () -> Unit) {
@@ -281,6 +286,9 @@ private fun ChatScreen(still: Still, start: Chat, onWrite: () -> Unit, onDone: (
     var entries by remember { mutableStateOf<kotlin.collections.List<Entry>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf<String?>(null) }
+    var doing by remember { mutableStateOf<String?>(null) }
+    var seenWorking by remember { mutableStateOf(0L) }
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
     var tick by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
     val list = rememberScalingLazyListState()
@@ -296,11 +304,25 @@ private fun ChatScreen(still: Still, start: Chat, onWrite: () -> Unit, onDone: (
                     still.chat(chat)?.let { chat = it }
                     still.markRead(chat)
                 }
+                if (chat.working) {
+                    if (seenWorking == 0L) seenWorking = System.currentTimeMillis()
+                    doing = runCatching { withContext(Dispatchers.IO) { still.doing(chat) } }.getOrNull()
+                } else {
+                    seenWorking = 0L
+                    doing = null
+                }
                 error = null
             } catch (e: Exception) {
                 error = e.message
             }
-            delay(10_000)
+            delay(if (chat.working) 4_000 else 10_000)
+        }
+    }
+    // the working agent's clock, a second at a time
+    LaunchedEffect(chat.working) {
+        while (chat.working) {
+            now = System.currentTimeMillis()
+            delay(1_000)
         }
     }
     fun act(what: String, block: () -> Unit) {
@@ -320,11 +342,14 @@ private fun ChatScreen(still: Still, start: Chat, onWrite: () -> Unit, onDone: (
         item { ListHeader { Text(chat.title, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center) } }
         if (entries == null && error == null) item { CircularProgressIndicator() }
         for (e in entries.orEmpty()) item(key = "e${e.n}") { EntryBubble(e) }
-        if (chat.working) item { Note("agent 正在处理…", Orange) }
+        if (chat.working) item(key = "working") {
+            val since = chat.workingSince.takeIf { it > 0 } ?: seenWorking
+            Working(if (since > 0) (now - since).coerceAtLeast(0) / 1000 else null, doing)
+        }
         error?.let { item { Note(it, Amber) } }
         busy?.let { item { Note("发送中：$it") } }
         if (chat.waiting && chat.options.isNotEmpty()) {
-            item { Note("请选择", Amber) }
+            item { Section("等你选择", Amber) }
             for (o in chat.options) item {
                 Chip(
                     onClick = { act(o.label) { still.answer(chat, o) } },
@@ -332,17 +357,63 @@ private fun ChatScreen(still: Still, start: Chat, onWrite: () -> Unit, onDone: (
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text(o.label, maxLines = 2) },
                     secondaryLabel = if (o.detail.isNotEmpty()) ({ Text(o.detail, maxLines = 2, fontSize = 11.sp) }) else null,
-                    colors = if (o.recommended) ChipDefaults.primaryChipColors(backgroundColor = Orange) else ChipDefaults.secondaryChipColors(),
+                    colors = if (o.recommended) ChipDefaults.primaryChipColors(backgroundColor = Amber, contentColor = Color.Black, secondaryContentColor = Color.Black)
+                    else ChipDefaults.outlinedChipColors(contentColor = Color.White),
+                    border = if (o.recommended) ChipDefaults.chipBorder() else ChipDefaults.outlinedChipBorder(borderColor = Amber),
                 )
             }
         }
+        item { Section("回复", Faint) }
         item {
-            Chip(onClick = onWrite, enabled = busy == null, label = { Text("回复…") }, colors = ChipDefaults.primaryChipColors(backgroundColor = Orange), modifier = Modifier.fillMaxWidth())
+            Chip(
+                onClick = onWrite,
+                enabled = busy == null,
+                label = { Text("写回复…") },
+                secondaryLabel = { Text("键盘或语音", fontSize = 11.sp) },
+                colors = ChipDefaults.primaryChipColors(backgroundColor = Orange),
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
-        for (q in QUICK) item {
-            Chip(onClick = { act(q) { still.send(chat, q) } }, enabled = busy == null, label = { Text(q) }, colors = ChipDefaults.secondaryChipColors(), modifier = Modifier.fillMaxWidth())
+        for (pair in QUICK.chunked(2)) item {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
+                for (q in pair) CompactChip(
+                    onClick = { act(q) { still.send(chat, q) } },
+                    enabled = busy == null,
+                    label = { Text(q, maxLines = 1, fontSize = 12.sp) },
+                    colors = ChipDefaults.outlinedChipColors(contentColor = Color.White),
+                    border = ChipDefaults.outlinedChipBorder(borderColor = Line),
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
-        item { Chip(onClick = onDone, label = { Text("返回") }, colors = ChipDefaults.childChipColors()) }
+        item { CompactChip(onClick = onDone, label = { Text("返回列表", fontSize = 12.sp) }, colors = ChipDefaults.childChipColors(contentColor = Faint)) }
+    }
+}
+
+/** A line across with a label in its middle: where the conversation ends and what can be done begins. */
+@Composable
+private fun Section(label: String, color: Color) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 8.dp, start = 14.dp, end = 14.dp)) {
+        Box(Modifier.weight(1f).height(1.dp).background(Line))
+        Text(label, color = color, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 8.dp))
+        Box(Modifier.weight(1f).height(1.dp).background(Line))
+    }
+}
+
+/** The working agent: how long it has been at it, and its latest step (a command, a thought). */
+@Composable
+private fun Working(seconds: Long?, doing: String?) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 4.dp).border(1.dp, Orange, RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 2.dp, indicatorColor = Orange)
+            val clock = seconds?.let { " · %d:%02d".format(it / 60, it % 60) }.orEmpty()
+            Text("agent 正在处理$clock", color = Orange, fontSize = 12.sp, modifier = Modifier.padding(start = 6.dp))
+        }
+        if (!doing.isNullOrBlank()) {
+            Text(doing, color = Faint, fontSize = 11.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+        }
     }
 }
 
@@ -359,7 +430,7 @@ private fun EntryBubble(e: Entry) {
 // --- writing a reply: the system's keyboard, or speech where the watch has a recognizer ---
 
 @Composable
-private fun WriteScreen(still: Still, chat: Chat, onSent: () -> Unit) {
+private fun WriteScreen(still: Still, chat: Chat, onSent: () -> Unit, onCancel: () -> Unit) {
     var text by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var sending by remember { mutableStateOf(false) }
@@ -415,5 +486,6 @@ private fun WriteScreen(still: Still, chat: Chat, onSent: () -> Unit) {
                 modifier = Modifier.fillMaxWidth(),
             )
         }
+        item { CompactChip(onClick = onCancel, label = { Text("取消", fontSize = 12.sp) }, colors = ChipDefaults.childChipColors(contentColor = Faint)) }
     }
 }

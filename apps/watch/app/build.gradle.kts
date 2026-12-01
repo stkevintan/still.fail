@@ -13,8 +13,8 @@ android {
         // ColorOS Watch (OPPO's watches sold in China: Android 11, no Google services) and Wear OS 3 and later.
         minSdk = 28
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
         // -Pabis=x86_64 for an emulator (README.md).
         val abis = (project.findProperty("abis") as String?)?.split(",") ?: listOf("armeabi-v7a", "arm64-v8a")
         ndk { abiFilters += abis }

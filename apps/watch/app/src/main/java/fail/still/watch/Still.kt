@@ -27,6 +27,9 @@ data class Chat(
     val cardMessage: JSONObject?,
     val options: List<Option>,
     val working: Boolean,
+    /** The working agent's session (its execution history), and since when it has been at it (ms; 0 unknown). */
+    val workingSession: String = "",
+    val workingSince: Long = 0,
 ) {
     val key: String get() = "${station.id}/$thread"
 }
@@ -122,6 +125,29 @@ class Still(context: Context) {
             }
     }
 
+    /**
+     * What the working agent is doing now, in a line: its execution history's latest step
+     * (`GET /sessions/:key/timeline`, brief), a command as "Bash · git status", a thought as itself. Null when it says nothing.
+     */
+    fun doing(chat: Chat): String? {
+        if (chat.workingSession.isEmpty()) return null
+        val key = java.net.URLEncoder.encode(chat.workingSession, "UTF-8").replace("+", "%20")
+        val j = JSONObject(call(chat.station, "GET", "/sessions/$key/timeline?before=1000000000000000&limit=6&brief=1").text)
+        val a = j.optJSONArray("entries") ?: return null
+        for (i in a.length() - 1 downTo 0) {
+            val e = a.optJSONObject(i) ?: continue
+            val text = e.optString("text").lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
+            when (e.optString("kind")) {
+                "tool_call" -> return listOf(e.optString("tool"), stepText(text)).filter { it.isNotEmpty() }.joinToString(" · ")
+                "thinking" -> return "思考 · ${plain(text)}"
+                "assistant" -> return plain(text)
+                "tool_result" -> continue
+                else -> continue
+            }
+        }
+        return null
+    }
+
     fun send(chat: Chat, text: String) {
         call(chat.station, "POST", "/threads/${chat.thread}/messages", JSONObject().put("text", text).put("attachments", JSONObject.NULL).put("quotes", JSONObject.NULL).put("client", "watch ${BuildConfig.VERSION_NAME}"))
     }
@@ -169,9 +195,16 @@ class Still(context: Context) {
         options.sortBy { it.recommended }
         val agents = r.optJSONArray("agents")
         var working = false
+        var workingSession = ""
+        var workingSince = 0L
         if (agents != null) for (i in 0 until agents.length()) {
-            val p = agents.optJSONObject(i)?.optString("process")
-            if (p == "running") working = true
+            val agent = agents.optJSONObject(i) ?: continue
+            if (agent.optString("process") != "running") continue
+            working = true
+            workingSession = agent.optString("key")
+            // the turn under way: its own start when the last turn is it (not ended yet)
+            val turn = agent.optJSONObject("lastTurn")
+            if (turn != null && turn.isNull("endedAt")) workingSince = turn.optLong("startedAt")
         }
         val lastText = plain(last?.optString("text").orEmpty())
         // The sidebar's title: the chat's own, else the one made for it, else its first words.
@@ -197,12 +230,27 @@ class Still(context: Context) {
             cardMessage = card?.optJSONObject("message"),
             options = options,
             working = working,
+            workingSession = workingSession,
+            workingSince = workingSince,
         )
     }
 
     companion object {
         @Volatile private var one: Still? = null
         fun of(context: Context): Still = one ?: synchronized(this) { one ?: Still(context.applicationContext).also { one = it } }
+
+        /** A command's brief as one short line: a JSON input's `command` or first value, else the text. */
+        fun stepText(text: String): String {
+            val t = text.trim()
+            if (t.startsWith("{")) runCatching {
+                val o = JSONObject(t)
+                for (k in listOf("command", "description", "path", "file_path", "pattern", "query", "url", "text")) {
+                    val v = o.optString(k)
+                    if (v.isNotBlank()) return v.lines().first().take(120)
+                }
+            }
+            return t.take(120)
+        }
 
         fun agentName(identity: JSONObject?): String {
             val model = identity?.optString("model").orEmpty()
