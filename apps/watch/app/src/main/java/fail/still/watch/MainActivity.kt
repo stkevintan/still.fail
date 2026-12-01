@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
 import android.speech.RecognizerIntent
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -285,7 +286,7 @@ private fun ListScreen(
         for (c in chats) item(key = c.key) { ChatChip(c) { onOpen(c) } }
         item {
             CompactChip(
-                onClick = { scope.launch { runCatching { Core.call("auth.signOut", JSONObject().put("account", sub)) } } },
+                onClick = { scope.launch { runCatching { Core.call("auth.signOut", JSONObject().put("account", sub)) }.onFailure { Log.w("sfwatch", "signOut: $it") } } },
                 label = { Text("退出登录", fontSize = 12.sp) },
                 colors = ChipDefaults.childChipColors(contentColor = Faint),
             )

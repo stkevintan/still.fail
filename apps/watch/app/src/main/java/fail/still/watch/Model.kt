@@ -90,7 +90,8 @@ fun doingOf(value: Any?): String? {
 fun plain(md: String): String = md
     .replace(Regex("```[a-zA-Z0-9]*\\n?"), "")
     .replace(Regex("\\[([^\\]]+)]\\([^)]+\\)"), "$1")
-    .replace(Regex("[*_`]{1,3}"), "")
+    .replace(Regex("[*`]{1,3}"), "")
+    .replace(Regex("(?<!\\w)_{1,3}|_{1,3}(?!\\w)"), "")
     .replace(Regex("^#{1,6}\\s*", RegexOption.MULTILINE), "")
     .replace(Regex("\\n{3,}"), "\n\n")
     .trim()

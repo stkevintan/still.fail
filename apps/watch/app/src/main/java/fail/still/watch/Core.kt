@@ -26,6 +26,12 @@ object Core {
     private val next = AtomicLong(1)
     private val calls = ConcurrentHashMap<Long, CompletableDeferred<Any?>>()
     private val topics = ConcurrentHashMap<Long, Topic>()
+    private val authLock = Any()
+    private var authConn = 0L
+    private var authGlobal = 1L
+    private val authScopes = HashMap<String, Long>()
+    private val authReady = CompletableDeferred<Unit>()
+    private val AUTH_EXEMPT = setOf("auth.begin", "auth.complete", "auth.password", "auth.device.begin", "auth.device.poll", "auth.device.cancel")
     @Volatile private var started = false
 
     class Topic internal constructor(val id: Long) {
@@ -67,18 +73,81 @@ object Core {
         fire("client.device", device)
     }
 
+    private fun needsAuth(name: String): Boolean {
+        if (name.startsWith("client.") || name.startsWith("prefs.") || name.startsWith("changelog.")) return false
+        if (name in AUTH_EXEMPT) return false
+        return '.' in name
+    }
+
+    private fun callAuth(name: String, params: JSONObject): JSONObject? = synchronized(authLock) {
+        if (authConn <= 0L || !needsAuth(name)) return null
+        val ws = params.optString("workspace").ifEmpty {
+            params.optString("scope").ifEmpty {
+                params.optString("station").substringBefore('/', "").ifEmpty { "" }
+            }
+        }
+        val gen = if (ws.isNotEmpty()) maxOf(authGlobal, authScopes[ws] ?: 0L) else authGlobal
+        val a = JSONObject().put("conn", authConn).put("authGen", gen)
+        if (ws.isNotEmpty()) a.put("workspace", ws)
+        val account = params.optString("account")
+        if (account.isNotEmpty()) a.put("account", account)
+        a
+    }
+
+    private fun takeAuth(auth: JSONObject) {
+        val conn = auth.optLong("conn", 0L)
+        if (conn <= 0L) return
+        val becomeReady = synchronized(authLock) {
+            if (conn < authConn) return
+            val scopes = auth.optJSONObject("scopes")
+            if (scopes != null) {
+                val same = conn == authConn
+                authConn = conn
+                val g = auth.optLong("global", 1L).coerceAtLeast(1L)
+                if (same) {
+                    if (g > authGlobal) authGlobal = g
+                } else {
+                    authGlobal = g
+                    authScopes.clear()
+                }
+                val keys = scopes.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = scopes.optLong(k, 0L)
+                    if (!same || v > (authScopes[k] ?: 0L)) authScopes[k] = v
+                }
+                true
+            } else {
+                if (authConn <= 0L) return
+                authConn = conn
+                val g = auth.optLong("global", 0L)
+                if (g > authGlobal) authGlobal = g
+                val ws = auth.optString("workspace")
+                val ag = auth.optLong("authGen", 0L)
+                if (ws.isNotEmpty() && ag > (authScopes[ws] ?: 0L)) authScopes[ws] = ag
+                false
+            }
+        }
+        if (becomeReady && !authReady.isCompleted) authReady.complete(Unit)
+    }
+
     /** A call, answered once: its `ok`, or a CoreError. */
     suspend fun call(name: String, params: JSONObject = JSONObject()): Any? {
+        if (needsAuth(name) && !authReady.isCompleted) authReady.await()
         val id = next.getAndIncrement()
         val answer = CompletableDeferred<Any?>()
         calls[id] = answer
-        send(JSONObject().put("id", id).put("call", name).put("params", params))
+        val msg = JSONObject().put("id", id).put("call", name).put("params", params)
+        callAuth(name, params)?.let { msg.put("auth", it) }
+        send(msg)
         return answer.await()
     }
 
     /** A call whose answer no one waits on. */
     fun fire(name: String, params: JSONObject = JSONObject()) {
-        send(JSONObject().put("id", next.getAndIncrement()).put("call", name).put("params", params))
+        val msg = JSONObject().put("id", next.getAndIncrement()).put("call", name).put("params", params)
+        callAuth(name, params)?.let { msg.put("auth", it) }
+        send(msg)
     }
 
     /** `topic` (`{topic, …params}`) followed until the Topic is closed. */
@@ -105,6 +174,10 @@ object Core {
             return
         }
         val id = m.optLong("id", -1)
+        if (id == 0L) {
+            m.optJSONObject("auth")?.let { takeAuth(it) }
+            return
+        }
         calls.remove(id)?.let { a ->
             val error = m.optJSONObject("error")
             if (error != null) {
