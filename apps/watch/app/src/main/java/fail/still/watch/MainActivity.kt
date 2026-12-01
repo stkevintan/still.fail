@@ -257,15 +257,19 @@ private fun ListScreen(
     onOpen: (Chat) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    var limit by remember(workspace) { mutableStateOf(30) }
     val (value, topicErr) = followState(JSONObject().put("topic", "chats").put("scope", workspace).put("mine", false))
     val all = chatsOf(value)
-    val chats = all.sortedWith(
+    val sorted = all.sortedWith(
         compareByDescending<Chat> { it.waiting }
             .thenByDescending { it.tone == "alert" }
             .thenByDescending { it.working }
             .thenByDescending { it.unread }
             .thenByDescending { it.pinned },
-    ).take(30)
+    )
+    val chats = sorted.take(limit)
+    val moreInCore = (value as? JSONObject)?.optLong("more", 0L) ?: 0L
+    val hasMoreChats = sorted.size > limit || moreInCore > 0L
     LaunchedEffect(workspace) { Core.fire("client.focus", JSONObject().put("visible", true).put("focused", true).put("chat", JSONObject.NULL).put("workspace", workspace)) }
     Page {
         item { ListHeader { Text(name.ifEmpty { "still.fail" }, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
@@ -284,6 +288,26 @@ private fun ListScreen(
         (value as? JSONObject)?.optJSONObject("trouble")?.optString("text")?.takeIf { it.isNotEmpty() }?.let { item { Note(it, Amber) } }
         if (value != null && chats.isEmpty()) item { Note("没有对话") }
         for (c in chats) item(key = c.key) { ChatChip(c) { onOpen(c) } }
+        if (hasMoreChats) {
+            item {
+                CompactChip(
+                    onClick = {
+                        val next = limit + 30
+                        limit = next
+                        if (next > all.size && moreInCore > 0L) {
+                            scope.launch {
+                                runCatching {
+                                    Core.call("chats.window", JSONObject().put("scope", workspace).put("mine", false).put("rows", next))
+                                }.onFailure { Log.w("sfwatch", "chats.window: $it") }
+                            }
+                        }
+                    },
+                    label = { Text("加载更多对话", fontSize = 12.sp) },
+                    colors = ChipDefaults.outlinedChipColors(contentColor = Color.White),
+                    border = ChipDefaults.outlinedChipBorder(borderColor = Line),
+                )
+            }
+        }
         item {
             CompactChip(
                 onClick = { scope.launch { runCatching { Core.call("auth.signOut", JSONObject().put("account", sub)) }.onFailure { Log.w("sfwatch", "signOut: $it") } } },
@@ -319,7 +343,7 @@ private fun ChatChip(c: Chat, onClick: () -> Unit) {
 
 // --- one chat: the core's `chat` topic, what its agent is doing (`agentCard`), its card, quick replies ---
 
-private val QUICK = listOf("继续", "好的", "还是不行")
+private val QUICK = listOf("行", "还是不行")
 
 @Composable
 private fun ChatScreen(chat: Chat, onWrite: () -> Unit, onDone: () -> Unit) {
@@ -329,16 +353,31 @@ private fun ChatScreen(chat: Chat, onWrite: () -> Unit, onDone: () -> Unit) {
     val doing = doingOf(follow(working?.let { JSONObject().put("topic", "agentCard").put("station", chat.station).put("key", it.first) }))
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf<String?>(null) }
+    var loadingOlder by remember(chat.key) { mutableStateOf(false) }
+    var loadingNewer by remember(chat.key) { mutableStateOf(false) }
+    var olderErr by remember(chat.key) { mutableStateOf<String?>(null) }
+    var seenMaxSeq by remember(chat.key) { mutableStateOf<Long?>(null) }
+    var scrollToEnd by remember(chat.key) { mutableStateOf(true) }
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     val scope = rememberCoroutineScope()
     val list = rememberScalingLazyListState()
     val lastSeq = opened?.messages?.lastOrNull()?.seq
+    val atEnd = opened?.newer != true
+    val olderErrorText = olderErr ?: opened?.olderFailed?.takeIf { it.isNotEmpty() && opened.older == "failed" }
     // shown, its end in view: the core reads it as read, and keeps it current first
-    LaunchedEffect(chat.key, lastSeq) {
-        val focus = JSONObject().put("station", chat.station).put("thread", chat.thread).put("end", true)
-        if (lastSeq != null) focus.put("seen", lastSeq)
+    LaunchedEffect(chat.key, lastSeq, atEnd, scrollToEnd) {
+        val focus = JSONObject().put("station", chat.station).put("thread", chat.thread).put("end", atEnd)
+        if (atEnd && lastSeq != null) focus.put("seen", lastSeq)
         Core.fire("client.focus", JSONObject().put("visible", true).put("focused", true).put("chat", focus))
-        if (opened != null && opened.messages.isNotEmpty()) list.scrollToItem(opened.messages.size)
+        if (opened != null && opened.messages.isNotEmpty() && atEnd && lastSeq != null) {
+            val shouldScroll = scrollToEnd || (seenMaxSeq != null && lastSeq > seenMaxSeq!!)
+            if (shouldScroll) {
+                val offset = 1 + (if (opened.more) 1 else 0) + (if (olderErrorText != null) 1 else 0)
+                list.scrollToItem(offset + opened.messages.size - 1)
+                scrollToEnd = false
+            }
+            if (seenMaxSeq == null || lastSeq > seenMaxSeq!!) seenMaxSeq = lastSeq
+        }
     }
     DisposableEffect(chat.key) {
         onDispose { Core.fire("client.focus", JSONObject().put("left", JSONObject().put("station", chat.station).put("thread", chat.thread))) }
@@ -363,9 +402,55 @@ private fun ChatScreen(chat: Chat, onWrite: () -> Unit, onDone: () -> Unit) {
     }
     Page(list) {
         item { ListHeader { Text(opened?.title?.ifEmpty { null } ?: chat.title, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center) } }
+        if (opened?.more == true) {
+            val reading = loadingOlder || opened.older == "reading"
+            item(key = "older") {
+                CompactChip(
+                    onClick = {
+                        loadingOlder = true
+                        olderErr = null
+                        scope.launch {
+                            try {
+                                Core.call("chat.older", JSONObject().put("station", chat.station).put("thread", chat.thread))
+                            } catch (e: Exception) {
+                                olderErr = e.message ?: "加载失败"
+                            }
+                            loadingOlder = false
+                        }
+                    },
+                    enabled = !reading,
+                    label = { Text(if (reading) "加载中…" else "加载更早消息", fontSize = 12.sp) },
+                    colors = ChipDefaults.outlinedChipColors(contentColor = Color.White),
+                    border = ChipDefaults.outlinedChipBorder(borderColor = Line),
+                )
+            }
+        }
+        if (olderErrorText != null) item(key = "olderErr") { Note(olderErrorText, Amber) }
         if (chatErr != null) item { Note(chatErr, Amber) }
         else if (opened == null) item { CircularProgressIndicator() }
         for (e in opened?.messages.orEmpty()) item(key = "e${e.seq}") { EntryBubble(e) }
+        if (opened?.newer == true) {
+            item(key = "latest") {
+                CompactChip(
+                    onClick = {
+                        loadingNewer = true
+                        scope.launch {
+                            try {
+                                Core.call("chat.latest", JSONObject().put("station", chat.station).put("thread", chat.thread))
+                                scrollToEnd = true
+                            } catch (e: Exception) {
+                                error = e.message ?: "跳转失败"
+                            }
+                            loadingNewer = false
+                        }
+                    },
+                    enabled = !loadingNewer,
+                    label = { Text(if (loadingNewer) "跳转中…" else "回到最新消息", fontSize = 12.sp) },
+                    colors = ChipDefaults.outlinedChipColors(contentColor = Orange),
+                    border = ChipDefaults.outlinedChipBorder(borderColor = Orange),
+                )
+            }
+        }
         if (working != null) item(key = "working") { Working(((now - working.second).coerceAtLeast(0)) / 1000, doing) }
         else if (!opened?.stateText.isNullOrEmpty() && opened?.options.isNullOrEmpty()) item { Note(opened!!.stateText, Faint) }
         error?.let { item { Note(it, Amber) } }

@@ -35,6 +35,10 @@ data class Opened(
     /** The agent at work and since when (ms), else null. */
     val working: Pair<String, Long>?,
     val stateText: String,
+    val more: Boolean,
+    val newer: Boolean,
+    val older: String,
+    val olderFailed: String,
 )
 
 private fun JSONObject.str(k: String): String = optString(k).takeIf { has(k) && it != "null" }.orEmpty()
@@ -77,7 +81,18 @@ fun openedOf(value: Any?): Opened? {
         val since = a.optLong("since", 0)
         if (since > 0) working = a.optJSONObject("session")?.str("key").orEmpty() to since
     }
-    return Opened(v.str("title"), messages, decision?.optLong("seq") ?: 0, options, working, plain(v.str("stateText")))
+    return Opened(
+        title = v.str("title"),
+        messages = messages,
+        decisionSeq = decision?.optLong("seq") ?: 0,
+        options = options,
+        working = working,
+        stateText = plain(v.str("stateText")),
+        more = v.optBoolean("more"),
+        newer = v.optBoolean("newer"),
+        older = v.str("older"),
+        olderFailed = v.str("olderFailed"),
+    )
 }
 
 /** The agent's current step, its card's line marked `now` (AgentCardView `latest`). */
