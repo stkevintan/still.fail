@@ -1,6 +1,7 @@
 package fail.still.watch
 
 import android.content.Context
+import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -39,11 +40,22 @@ data class Entry(val n: Long, val author: String, val agent: Boolean, val text: 
 /** The app's state of the account and its stations; every call blocks (IO threads). */
 class Still(context: Context) {
     val store = Store(context)
+    private val files = context.filesDir
     val cloud = Cloud(store)
     private val device: String by lazy { Native.publicKey(store.deviceKey) }
 
+    /** The stations as last read, without asking still.fail cloud (no network: the main thread may call it). */
+    private fun kept(): List<Station> {
+        val a = JSONArray(store.stations ?: "[]")
+        return (0 until a.length()).map { a.getJSONObject(it) }.map { Station(it.getString("id"), it.optString("name")) }
+    }
+
     fun stations(): List<Station> {
-        if (store.stations == null) cloud.loadWorkspace()
+        // read again now and then: a station added to the workspace shows up
+        if (store.stations == null || System.currentTimeMillis() - store.stationsAt > 3 * 3600_000L) {
+            runCatching { cloud.loadWorkspace() }.onSuccess { store.stationsAt = System.currentTimeMillis() }
+                .onFailure { if (store.stations == null) throw it }
+        }
         val a = JSONArray(store.stations ?: "[]")
         return (0 until a.length()).map { a.getJSONObject(it) }.map { Station(it.getString("id"), it.optString("name")) }
     }
@@ -82,7 +94,11 @@ class Still(context: Context) {
         val threads = stations().map { s ->
             Thread {
                 try {
-                    val rows = JSONArray(call(s, "GET", "/chats").text)
+                    val t = System.currentTimeMillis()
+                    val text = call(s, "GET", "/chats").text
+                    Log.i(TAG, "${s.name}: chats in ${System.currentTimeMillis() - t} ms")
+                    runCatching { java.io.File(files, "chats-${s.id}.json").writeText(text) }
+                    val rows = JSONArray(text)
                     val got = (0 until rows.length()).mapNotNull { chatOf(s, rows.getJSONObject(it)) }
                     val now = synchronized(out) {
                         out += got
@@ -96,6 +112,34 @@ class Still(context: Context) {
         }
         threads.forEach { it.join() }
         return synchronized(out) { sorted(out) to failed.toList() }
+    }
+
+    /** What the stations said last time, kept on the watch: shown at once as the app opens, while they are asked again. */
+    fun cached(): List<Chat> {
+        if (store.stations == null) return emptyList()
+        val out = mutableListOf<Chat>()
+        for (s in kept()) {
+            val f = java.io.File(files, "chats-${s.id}.json")
+            if (!f.isFile) continue
+            runCatching {
+                val rows = JSONArray(f.readText())
+                for (i in 0 until rows.length()) chatOf(s, rows.getJSONObject(i))?.let(out::add)
+            }
+        }
+        return sorted(out)
+    }
+
+    /** The endpoint up and every station dialled, before anything is asked of them (the app starting). */
+    fun warm() {
+        val t = System.currentTimeMillis()
+        val credential = runCatching { ready() }.onFailure { Log.w(TAG, "warm: $it") }.getOrNull() ?: return
+        Log.i(TAG, "endpoint ready in ${System.currentTimeMillis() - t} ms")
+        for (s in kept()) Thread {
+            val d = System.currentTimeMillis()
+            runCatching { Native.connect(s.id, credential) }
+                .onSuccess { Log.i(TAG, "${s.name}: linked in ${System.currentTimeMillis() - d} ms") }
+                .onFailure { Log.w(TAG, "${s.name}: $it") }
+        }.start()
     }
 
     private fun sorted(chats: List<Chat>) =
@@ -149,7 +193,7 @@ class Still(context: Context) {
     }
 
     fun send(chat: Chat, text: String) {
-        call(chat.station, "POST", "/threads/${chat.thread}/messages", JSONObject().put("text", text).put("attachments", JSONObject.NULL).put("quotes", JSONObject.NULL).put("client", "watch ${BuildConfig.VERSION_NAME}"))
+        call(chat.station, "POST", "/threads/${chat.thread}/messages", JSONObject().put("text", text).put("attachments", JSONObject.NULL).put("quotes", JSONObject.NULL).put("client", CLIENT))
     }
 
     /** Answers the chat's options card as the core's decision.answer does (client/core-ts/src/views/calls.ts). */
@@ -165,7 +209,7 @@ class Still(context: Context) {
             .put("comment", "")
             .put("role", "agent")
             .put("ts", m.optString("ts"))
-        call(chat.station, "POST", "/threads/${chat.thread}/messages", JSONObject().put("text", option.label).put("attachments", JSONObject.NULL).put("quotes", JSONArray().put(quote)).put("client", "watch ${BuildConfig.VERSION_NAME}"))
+        call(chat.station, "POST", "/threads/${chat.thread}/messages", JSONObject().put("text", option.label).put("attachments", JSONObject.NULL).put("quotes", JSONArray().put(quote)).put("client", CLIENT))
     }
 
     fun markRead(chat: Chat) {
@@ -173,6 +217,7 @@ class Still(context: Context) {
     }
 
     fun signOut() {
+        files.listFiles()?.filter { it.name.startsWith("chats-") }?.forEach { it.delete() }
         cloud.signOut()
         store.signOut()
         runCatching { Native.reset() }
@@ -236,6 +281,9 @@ class Still(context: Context) {
     }
 
     companion object {
+        const val TAG = "sfwatch"
+        /** What a message says it was sent from: the app, its version and the watch's ABI (a 32-bit watch says armeabi-v7a). */
+        val CLIENT = "watch ${BuildConfig.VERSION_NAME} ${android.os.Build.SUPPORTED_ABIS.firstOrNull().orEmpty()}".trim()
         @Volatile private var one: Still? = null
         fun of(context: Context): Still = one ?: synchronized(this) { one ?: Still(context.applicationContext).also { one = it } }
 

@@ -88,10 +88,12 @@ class MainActivity : ComponentActivity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
         val still = Still.of(this)
+        // dial the stations while the list is drawn from what was kept
+        if (still.store.signedIn) Thread { still.warm() }.start()
         setContent {
             MaterialTheme {
                 var screen by remember { mutableStateOf<Screen>(if (still.store.signedIn) Screen.List else Screen.Login) }
-                var chats by remember { mutableStateOf<kotlin.collections.List<Chat>?>(null) }
+                var chats by remember { mutableStateOf<kotlin.collections.List<Chat>?>(still.cached().ifEmpty { null }) }
                 when (val s = screen) {
                     Screen.Login -> LoginScreen(still) {
                         Notify.schedule(this)

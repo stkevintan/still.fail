@@ -37,6 +37,7 @@ class Store(context: Context) {
     var relays: String? by string("relays")
     /** The stations, `[{id, name}]` JSON. */
     var stations: String? by string("stations")
+    var stationsAt: Long by long("stationsAt")
     /** What was noticed already, `<station>/<thread>` → the seq noticed, JSON. */
     var noticed: String? by string("noticed")
 

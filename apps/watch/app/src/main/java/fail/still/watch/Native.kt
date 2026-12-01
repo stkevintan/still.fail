@@ -24,6 +24,9 @@ object Native {
         body: ByteArray?,
     ): ByteArray
 
+    /** Dials a station ahead of its first request. Throws IOException. */
+    @JvmStatic external fun connect(station: String, credential: String)
+
     /** Drops every link (the network changed); the next request dials again. */
     @JvmStatic external fun reset()
 }

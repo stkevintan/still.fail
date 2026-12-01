@@ -42,8 +42,11 @@ pub struct Mesh {
     runtime: tokio::runtime::Runtime,
     endpoint: Endpoint,
     relays: Vec<RelayUrl>,
-    links: tokio::sync::Mutex<HashMap<String, Link>>,
+    /// A slot per station: its link, dialled while the slot is held, so a station slow to reach holds up no other.
+    links: Mutex<HashMap<String, Slot>>,
 }
+
+type Slot = Arc<tokio::sync::Mutex<Option<Link>>>;
 
 pub struct Reply {
     pub head: Value,
@@ -71,7 +74,7 @@ impl Mesh {
             }
             builder.bind().await.map_err(err)
         })?;
-        Ok(Mesh { runtime, endpoint, relays, links: tokio::sync::Mutex::new(HashMap::new()) })
+        Ok(Mesh { runtime, endpoint, relays, links: Mutex::new(HashMap::new()) })
     }
 
     /// The device's id as stations and still.fail cloud know it: the endpoint's public key, hex.
@@ -97,7 +100,7 @@ impl Mesh {
                 if conn.close_reason().is_none() {
                     return Err(e);
                 }
-                self.links.lock().await.remove(station);
+                *self.slot(station).lock().await = None;
                 let conn = self.link(station, credential).await?;
                 Self::exchange(&conn, method, path, &headers, &body).await
             }
@@ -107,8 +110,11 @@ impl Mesh {
     /// Every link dropped: the next request dials again (the network changed).
     pub fn reset(&self) {
         self.runtime.block_on(async {
-            for (_, link) in self.links.lock().await.drain() {
-                link.conn.close(0u32.into(), b"reset");
+            let slots: Vec<Slot> = self.links.lock().unwrap().drain().map(|(_, slot)| slot).collect();
+            for slot in slots {
+                if let Some(link) = slot.lock().await.take() {
+                    link.conn.close(0u32.into(), b"reset");
+                }
             }
             self.endpoint.network_change().await;
         });
@@ -131,9 +137,24 @@ impl Mesh {
         Ok(Reply { head, body: all[at + 1..].to_vec() })
     }
 
+    /// Dials `station` ahead of its first request (the app starting): blocking.
+    pub fn connect_blocking(&self, station: &str, credential: &str) -> Result<(), String> {
+        self.runtime.block_on(async {
+            tokio::time::timeout(REQUEST_TIMEOUT, self.link(station, credential))
+                .await
+                .map_err(|_| "the station could not be reached".to_string())?
+                .map(|_| ())
+        })
+    }
+
+    fn slot(&self, station: &str) -> Slot {
+        self.links.lock().unwrap().entry(station.to_string()).or_default().clone()
+    }
+
     async fn link(&self, station: &str, credential: &str) -> Result<Connection, String> {
-        let mut links = self.links.lock().await;
-        if let Some(link) = links.get(station) {
+        let slot = self.slot(station);
+        let mut held = slot.lock().await;
+        if let Some(link) = held.as_ref() {
             if link.conn.close_reason().is_none() {
                 let stale = *link.credential.lock().unwrap() != credential;
                 if stale {
@@ -143,7 +164,7 @@ impl Mesh {
                 }
                 return Ok(link.conn.clone());
             }
-            links.remove(station);
+            *held = None;
         }
         let id: [u8; 32] = hex::decode(station).map_err(err)?.try_into().map_err(|_| "the station's id is not 32 bytes".to_string())?;
         let mut addr = EndpointAddr::new(EndpointId::from_bytes(&id).map_err(err)?);
@@ -184,7 +205,7 @@ impl Mesh {
                 }
             }
         });
-        links.insert(station.to_string(), Link { conn: conn.clone(), credential, control });
+        *held = Some(Link { conn: conn.clone(), credential, control });
         Ok(conn)
     }
 }
@@ -315,6 +336,19 @@ mod jni_api {
                 throw(&mut env, &why);
                 std::ptr::null_mut()
             }
+        }
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_fail_still_watch_Native_connect(mut env: JNIEnv, _: JClass, station: JString, credential: JString) {
+        let done = (|| -> Result<(), String> {
+            let mesh = mesh().ok_or("not started")?;
+            let station = string(&mut env, &station)?;
+            let credential = string(&mut env, &credential)?;
+            mesh.connect_blocking(&station, &credential)
+        })();
+        if let Err(why) = done {
+            throw(&mut env, &why);
         }
     }
 
