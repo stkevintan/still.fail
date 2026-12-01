@@ -70,20 +70,33 @@ class Still(context: Context) {
     }
 
     /** Every station's chats: waiting on a person first, then unread, then the latest. Stations not reached are left out. */
-    fun chats(): Pair<List<Chat>, List<String>> {
+    /// The stations are asked side by side (a station slow to reach holds up no other); `partial` is told each time one
+    /// answers, with what has come so far.
+    fun chats(partial: ((List<Chat>) -> Unit)? = null): Pair<List<Chat>, List<String>> {
         val out = mutableListOf<Chat>()
         val failed = mutableListOf<String>()
-        for (s in stations()) {
-            try {
-                val rows = JSONArray(call(s, "GET", "/chats").text)
-                for (i in 0 until rows.length()) chatOf(s, rows.getJSONObject(i))?.let(out::add)
-            } catch (e: Exception) {
-                failed += e.message ?: s.name
-            }
+        ready()
+        val threads = stations().map { s ->
+            Thread {
+                try {
+                    val rows = JSONArray(call(s, "GET", "/chats").text)
+                    val got = (0 until rows.length()).mapNotNull { chatOf(s, rows.getJSONObject(it)) }
+                    val now = synchronized(out) {
+                        out += got
+                        sorted(out)
+                    }
+                    partial?.invoke(now)
+                } catch (e: Exception) {
+                    synchronized(out) { failed += e.message ?: s.name }
+                }
+            }.apply { start() }
         }
-        out.sortWith(compareByDescending<Chat> { it.waiting }.thenByDescending { it.unread }.thenByDescending { it.at })
-        return out to failed
+        threads.forEach { it.join() }
+        return synchronized(out) { sorted(out) to failed.toList() }
     }
+
+    private fun sorted(chats: List<Chat>) =
+        chats.sortedWith(compareByDescending<Chat> { it.waiting }.thenByDescending { it.unread }.thenByDescending { it.at })
 
     /** The chat as its station has it now (its own station alone is asked). */
     fun chat(chat: Chat): Chat? {

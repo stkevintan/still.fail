@@ -205,7 +205,7 @@ private fun ListScreen(
         while (true) {
             loading = true
             try {
-                val (list, bad) = withContext(Dispatchers.IO) { still.chats() }
+                val (list, bad) = withContext(Dispatchers.IO) { still.chats { setChats(it) } }
                 setChats(list)
                 failed = bad
                 Notify.seen(still, list)
