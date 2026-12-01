@@ -34,6 +34,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,6 +53,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.wear.compose.foundation.rememberSwipeToDismissBoxState
 import androidx.wear.compose.foundation.lazy.ScalingLazyColumn
 import androidx.wear.compose.foundation.lazy.ScalingLazyListScope
 import androidx.wear.compose.foundation.lazy.ScalingLazyListState
@@ -64,6 +66,7 @@ import androidx.wear.compose.material.ListHeader
 import androidx.wear.compose.material.MaterialTheme
 import androidx.wear.compose.material.PositionIndicator
 import androidx.wear.compose.material.Scaffold
+import androidx.wear.compose.material.SwipeToDismissBox
 import androidx.wear.compose.material.Text
 import androidx.wear.compose.material.TimeText
 import com.google.zxing.BarcodeFormat
@@ -146,23 +149,57 @@ private fun Signed(sub: String) {
         Page { item { CircularProgressIndicator() }; item { Note(if (mine != null && mine.optBoolean("loaded")) "这个账号还没有 workspace" else "正在读取 workspace…") } }
         return
     }
-    when (val s = screen) {
-        Screen.List -> ListScreen(
-            sub = sub,
-            workspace = workspace.optString("id"),
-            name = workspace.optString("name"),
-            wsCount = wsCount,
-            wsIndex = wsIndex % wsCount,
-            onSwitchWs = { wsIndex = (wsIndex + 1) % wsCount },
-            onOpen = { screen = Screen.Open(it) },
-        )
-        is Screen.Open -> {
-            BackHandler { screen = Screen.List }
-            ChatScreen(s.chat, onWrite = { screen = Screen.Write(s.chat) }, onDone = { screen = Screen.List })
+    val workspaceId = workspace.optString("id")
+    val workspaceName = workspace.optString("name")
+    val chatsState = followState(JSONObject().put("topic", "chats").put("scope", workspaceId).put("mine", false))
+    key(workspaceId) {
+        var limit by remember { mutableStateOf(30) }
+        val listState = rememberScalingLazyListState()
+        val renderList: @Composable (Boolean) -> Unit = { active ->
+            ListScreen(
+                sub = sub,
+                workspace = workspaceId,
+                name = workspaceName,
+                wsCount = wsCount,
+                wsIndex = wsIndex % wsCount,
+                chatsState = chatsState,
+                listState = listState,
+                limit = limit,
+                onLimit = { limit = it },
+                active = active,
+                onSwitchWs = {
+                    wsIndex = (wsIndex + 1) % wsCount
+                    screen = Screen.List
+                },
+                onOpen = { screen = Screen.Open(it) },
+            )
         }
-        is Screen.Write -> {
-            BackHandler { screen = Screen.Open(s.chat) }
-            WriteScreen(s.chat, onDone = { screen = Screen.Open(s.chat) })
+        when (val s = screen) {
+            Screen.List -> renderList(true)
+            is Screen.Open -> key(s.chat.key) {
+                BackHandler { screen = Screen.List }
+                SwipeToDismissBox(
+                    state = rememberSwipeToDismissBoxState(),
+                    backgroundKey = "list:$workspaceId",
+                    contentKey = "open:${s.chat.key}",
+                    onDismissed = { screen = Screen.List },
+                ) { isBackground ->
+                    if (isBackground) renderList(false)
+                    else ChatScreen(s.chat, onWrite = { screen = Screen.Write(s.chat) }, onDone = { screen = Screen.List })
+                }
+            }
+            is Screen.Write -> key("write:${s.chat.key}") {
+                BackHandler { screen = Screen.Open(s.chat) }
+                SwipeToDismissBox(
+                    state = rememberSwipeToDismissBoxState(),
+                    backgroundKey = "open:${s.chat.key}",
+                    contentKey = "write:${s.chat.key}",
+                    onDismissed = { screen = Screen.Open(s.chat) },
+                ) { isBackground ->
+                    if (isBackground) Box(Modifier.fillMaxSize().background(Color.Black))
+                    else WriteScreen(s.chat, onDone = { screen = Screen.Open(s.chat) })
+                }
+            }
         }
     }
 }
@@ -253,12 +290,16 @@ private fun ListScreen(
     name: String,
     wsCount: Int,
     wsIndex: Int,
+    chatsState: Pair<Any?, String?>,
+    listState: ScalingLazyListState,
+    limit: Int,
+    onLimit: (Int) -> Unit,
+    active: Boolean,
     onSwitchWs: () -> Unit,
     onOpen: (Chat) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var limit by remember(workspace) { mutableStateOf(30) }
-    val (value, topicErr) = followState(JSONObject().put("topic", "chats").put("scope", workspace).put("mine", false))
+    val (value, topicErr) = chatsState
     val all = chatsOf(value)
     val sorted = all.sortedWith(
         compareByDescending<Chat> { it.waiting }
@@ -270,8 +311,10 @@ private fun ListScreen(
     val chats = sorted.take(limit)
     val moreInCore = (value as? JSONObject)?.optLong("more", 0L) ?: 0L
     val hasMoreChats = sorted.size > limit || moreInCore > 0L
-    LaunchedEffect(workspace) { Core.fire("client.focus", JSONObject().put("visible", true).put("focused", true).put("chat", JSONObject.NULL).put("workspace", workspace)) }
-    Page {
+    if (active) {
+        LaunchedEffect(workspace) { Core.fire("client.focus", JSONObject().put("visible", true).put("focused", true).put("chat", JSONObject.NULL).put("workspace", workspace)) }
+    }
+    Page(listState) {
         item { ListHeader { Text(name.ifEmpty { "still.fail" }, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
         if (wsCount > 1) {
             item {
@@ -293,7 +336,7 @@ private fun ListScreen(
                 CompactChip(
                     onClick = {
                         val next = limit + 30
-                        limit = next
+                        onLimit(next)
                         if (next > all.size && moreInCore > 0L) {
                             scope.launch {
                                 runCatching {
