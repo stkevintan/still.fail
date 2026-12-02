@@ -91,13 +91,13 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
-private val Orange = Color(0xFFE5704A)
-private val Amber = Color(0xFFF2B84B)
-private val Red = Color(0xFFE8685A)
-private val Bubble = Color(0xFF202124)
-private val Mine = Color(0xFF3A2A22)
-private val Line = Color(0xFF3C4043)
-private val Faint = Color(0xFF9AA0A6)
+internal val Orange = Color(0xFFE5704A)
+internal val Amber = Color(0xFFF2B84B)
+internal val Red = Color(0xFFE8685A)
+internal val Bubble = Color(0xFF202124)
+internal val Mine = Color(0xFF3A2A22)
+internal val Line = Color(0xFF3C4043)
+internal val Faint = Color(0xFF9AA0A6)
 
 private sealed interface Screen {
     data object List : Screen
@@ -105,7 +105,7 @@ private sealed interface Screen {
     data object PickStation : Screen
     data class PickModel(val station: String, val of: String, val title: String, val back: Screen) : Screen
     data class Open(val chat: Chat) : Screen
-    data class Write(val chat: Chat) : Screen
+    data class Write(val chat: Chat, val replySeq: Long = 0L, val placeholder: String = "") : Screen
 }
 
 /** A topic followed while the composable that asks for it is shown: its value and error. */
@@ -265,8 +265,12 @@ private fun Signed(sub: String) {
                     ) { isBackground ->
                         if (isBackground) renderList(false)
                         else ChatScreen(
+                            workspace = workspaceId,
                             chat = s.chat,
                             onWrite = { updated -> screen = Screen.Write(updated) },
+                            onReplyCard = { updated, seq, placeholder ->
+                                screen = Screen.Write(updated, replySeq = seq, placeholder = placeholder)
+                            },
                             onPickModel = { updated, agentKey ->
                                 screen = Screen.PickModel(updated.station, "session:$agentKey", "调整模型", Screen.Open(updated))
                             },
@@ -284,16 +288,16 @@ private fun Signed(sub: String) {
                     }
                 }
             }
-            is Screen.Write -> key("write:${s.chat.key}") {
+            is Screen.Write -> key("write:${s.chat.key}:${s.replySeq}") {
                 BackHandler { screen = Screen.Open(s.chat) }
                 SwipeToDismissBox(
                     state = rememberSwipeToDismissBoxState(),
                     backgroundKey = "open:${s.chat.key}",
-                    contentKey = "write:${s.chat.key}",
+                    contentKey = "write:${s.chat.key}:${s.replySeq}",
                     onDismissed = { screen = Screen.Open(s.chat) },
                 ) { isBackground ->
                     if (isBackground) Box(Modifier.fillMaxSize().background(Color.Black))
-                    else WriteScreen(s.chat, onDone = { screen = Screen.Open(s.chat) })
+                    else WriteScreen(s.chat, replySeq = s.replySeq, placeholder = s.placeholder, onDone = { screen = Screen.Open(s.chat) })
                 }
             }
         }
@@ -318,7 +322,7 @@ private fun Page(state: ScalingLazyListState = rememberScalingLazyListState(), c
 }
 
 @Composable
-private fun Note(text: String, color: Color = Color.LightGray) {
+internal fun Note(text: String, color: Color = Color.LightGray) {
     Text(text, color = color, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp))
 }
 
@@ -589,7 +593,12 @@ private fun ChatChip(c: Chat, onClick: () -> Unit) {
         label = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (dot != null) Box(Modifier.size(7.dp).background(dot, RoundedCornerShape(4.dp)))
-                Text(c.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = if (dot != null) 5.dp else 0.dp))
+                Text(
+                    (if (c.pinned) "📌 " else "") + c.title,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = if (dot != null) 5.dp else 0.dp),
+                )
             }
         },
         secondaryLabel = { Text(c.line, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 11.sp) },
@@ -603,8 +612,10 @@ private val QUICK = listOf("行", "还是不行")
 
 @Composable
 private fun ChatScreen(
+    workspace: String,
     chat: Chat,
     onWrite: (Chat) -> Unit,
+    onReplyCard: (Chat, Long, String) -> Unit,
     onPickModel: (Chat, String) -> Unit,
     onOpenImage: (String, Attachment) -> Unit,
     onDone: () -> Unit,
@@ -627,6 +638,7 @@ private fun ChatScreen(
     val doing = doingOf(follow(working?.let { JSONObject().put("topic", "agentCard").put("station", chat.station).put("key", it.first) }))
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf<String?>(null) }
+    var confirmArchive by remember(chat.key) { mutableStateOf(false) }
     var loadingOlder by remember(chat.key) { mutableStateOf(false) }
     var loadingNewer by remember(chat.key) { mutableStateOf(false) }
     var olderErr by remember(chat.key) { mutableStateOf<String?>(null) }
@@ -635,21 +647,22 @@ private fun ChatScreen(
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     val scope = rememberCoroutineScope()
     val list = rememberScalingLazyListState()
-    val lastSeq = opened?.messages?.lastOrNull { !it.sending }?.seq
+    val lastSeq = opened?.messages?.lastOrNull()?.seq
     val atEnd = opened?.newer != true
     val olderErrorText = olderErr ?: opened?.olderFailed?.takeIf { it.isNotEmpty() && opened.older == "failed" }
     // shown, its end in view: the core reads it as read, and keeps it current first
-    LaunchedEffect(chat.key, effectiveThread, lastSeq, atEnd, scrollToEnd, opened?.messages?.size) {
+    LaunchedEffect(chat.key, effectiveThread, lastSeq, atEnd, scrollToEnd, opened?.messages?.size, opened?.outbox?.size) {
         if (effectiveThread > 0L) {
             val focus = JSONObject().put("station", chat.station).put("thread", effectiveThread).put("end", atEnd)
             if (atEnd && lastSeq != null) focus.put("seen", lastSeq)
             Core.fire("client.focus", JSONObject().put("visible", true).put("focused", true).put("chat", focus))
         }
-        if (opened != null && opened.messages.isNotEmpty() && atEnd) {
+        val totalItems = (opened?.messages?.size ?: 0) + (opened?.outbox?.size ?: 0)
+        if (opened != null && totalItems > 0 && atEnd) {
             val shouldScroll = scrollToEnd || (lastSeq != null && seenMaxSeq != null && lastSeq > seenMaxSeq!!)
             if (shouldScroll) {
                 val offset = 1 + (if (opened.more) 1 else 0) + (if (olderErrorText != null) 1 else 0)
-                list.scrollToItem(offset + opened.messages.size - 1)
+                list.scrollToItem(offset + totalItems - 1)
                 scrollToEnd = false
             }
             if (lastSeq != null && (seenMaxSeq == null || lastSeq > seenMaxSeq!!)) seenMaxSeq = lastSeq
@@ -668,28 +681,48 @@ private fun ChatScreen(
             delay(1_000)
         }
     }
-    fun act(what: String, name: String, params: JSONObject) {
+    fun act(what: String, name: String, params: JSONObject, afterSuccess: (() -> Unit)? = null) {
         busy = what
         scope.launch {
+            var ok = false
             error = try {
                 Core.call(name, params)
+                ok = true
                 null
             } catch (e: Exception) {
                 e.message
             }
             busy = null
+            if (ok) afterSuccess?.invoke()
         }
     }
     fun sendTextParams(text: String): JSONObject = JSONObject().put("station", chat.station).put("text", text).apply {
         if (effectiveThread > 0L) put("thread", effectiveThread) else put("session", chat.session)
     }
+    fun outboxActionParams(id: String): JSONObject = JSONObject().put("station", chat.station).put("id", id).apply {
+        if (effectiveThread > 0L) put("thread", effectiveThread) else put("session", chat.session)
+    }
     val agent = opened?.agent
+    val fallbackKey = agent?.key.orEmpty().ifEmpty { chat.session }
     val modelSummary = remember(agent, chat.stationName) {
         listOfNotNull(
             agent?.model?.takeIf { it.isNotEmpty() } ?: agent?.runtime?.takeIf { it.isNotEmpty() }?.let { runtimeLabel(it) },
             agent?.effort?.takeIf { it.isNotEmpty() },
             chat.stationName.takeIf { it.isNotEmpty() },
         ).joinToString(" · ")
+    }
+    fun doArchive(targetArchived: Boolean) {
+        confirmArchive = false
+        val p = JSONObject().put("station", chat.station).put("archived", targetArchived).apply {
+            if (effectiveThread > 0L) put("thread", effectiveThread)
+            if (fallbackKey.isNotEmpty()) put("session", fallbackKey)
+        }
+        act(
+            what = if (targetArchived) "归档" else "取消归档",
+            name = "chat.archive",
+            params = p,
+            afterSuccess = { if (targetArchived) onDone() },
+        )
     }
     Page(list) {
         item { ListHeader { Text(opened?.title?.ifEmpty { null } ?: chat.title, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center) } }
@@ -719,13 +752,20 @@ private fun ChatScreen(
         if (olderErrorText != null) item(key = "olderErr") { Note(olderErrorText, Amber) }
         if (chatErr != null) item { Note(chatErr, Amber) }
         else if (opened == null) item { CircularProgressIndicator() }
-        val fallbackKey = agent?.key.orEmpty().ifEmpty { chat.session }
         for (e in opened?.messages.orEmpty()) item(key = "e${e.seq}") {
             EntryBubble(
                 e = e,
                 station = chat.station,
                 fallbackSessionKey = fallbackKey,
                 onOpenImage = onOpenImage,
+            )
+        }
+        for ((idx, ob) in opened?.outbox.orEmpty().withIndex()) item(key = "ob:${ob.id.ifEmpty { idx.toString() }}") {
+            OutboxBubble(
+                item = ob,
+                busy = busy != null,
+                onRetry = { act("重试发送", "chat.retry", outboxActionParams(ob.id)) },
+                onDiscard = { act("取消发送", "chat.discard", outboxActionParams(ob.id)) },
             )
         }
         if (opened?.newer == true && effectiveThread > 0L) {
@@ -752,23 +792,19 @@ private fun ChatScreen(
         }
         if (working != null) item(key = "working") { Working(((now - working.second).coerceAtLeast(0)) / 1000, doing) }
         else if (opened?.pending == true) item { Note("正在创建会话…", Faint) }
-        else if (!opened?.stateText.isNullOrEmpty() && opened?.options.isNullOrEmpty()) item { Note(opened!!.stateText, Faint) }
+        else if (!opened?.stateText.isNullOrEmpty() && opened?.decisionCard == null) item { Note(opened!!.stateText, Faint) }
         error?.let { item { Note(it, Amber) } }
-        busy?.let { item { Note("发送中：$it") } }
-        if (opened != null && opened.options.isNotEmpty() && effectiveThread > 0L) {
-            item { Section("等你选择", Amber) }
-            for (o in opened.options.sortedBy { it.recommended }) item {
-                Chip(
-                    onClick = { act(o.label, "decision.answer", JSONObject().put("station", chat.station).put("thread", effectiveThread).put("seq", opened.decisionSeq).put("option", o.label)) },
-                    enabled = busy == null,
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text(o.label, maxLines = 2) },
-                    secondaryLabel = if (o.detail.isNotEmpty()) ({ Text(o.detail, maxLines = 2, fontSize = 11.sp) }) else null,
-                    colors = if (o.recommended) ChipDefaults.primaryChipColors(backgroundColor = Amber, contentColor = Color.Black, secondaryContentColor = Color.Black)
-                    else ChipDefaults.outlinedChipColors(contentColor = Color.White),
-                    border = if (o.recommended) ChipDefaults.chipBorder() else ChipDefaults.outlinedChipBorder(borderColor = Amber),
-                )
-            }
+        busy?.let { item { Note("处理中：$it") } }
+        if (opened != null) {
+            addDecisionAndAskItems(
+                workspace = workspace,
+                station = chat.station,
+                effectiveThread = effectiveThread,
+                opened = opened,
+                busy = busy,
+                onAct = { what, callName, params -> act(what, callName, params) },
+                onReplyCard = { seq, placeholder -> onReplyCard(currentChat, seq, placeholder) },
+            )
         }
         item { Section("回复", Faint) }
         item {
@@ -793,16 +829,93 @@ private fun ChatScreen(
                 )
             }
         }
-        if (agent != null) {
-            item { Section("配置", Faint) }
-            item {
-                Chip(
-                    onClick = { onPickModel(currentChat, agent.key) },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("调整模型", maxLines = 1) },
-                    secondaryLabel = if (modelSummary.isNotEmpty()) ({ Text(modelSummary, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp) }) else null,
-                    colors = ChipDefaults.secondaryChipColors(),
-                )
+        if (agent != null || opened != null) {
+            item { Section("配置与操作", Faint) }
+            if (agent != null) {
+                item(key = "act_model") {
+                    Chip(
+                        onClick = { onPickModel(currentChat, agent.key) },
+                        enabled = busy == null,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("调整模型", maxLines = 1) },
+                        secondaryLabel = if (modelSummary.isNotEmpty()) ({ Text(modelSummary, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp) }) else null,
+                        colors = ChipDefaults.secondaryChipColors(),
+                    )
+                }
+            }
+            if (opened != null && opened.pinned != null && fallbackKey.isNotEmpty()) {
+                val isPinned = opened.pinned
+                item(key = "act_pin") {
+                    Chip(
+                        onClick = {
+                            val p = JSONObject()
+                                .put("station", chat.station)
+                                .put("session", fallbackKey)
+                                .put("pinned", !isPinned)
+                            if (effectiveThread > 0L) p.put("thread", effectiveThread)
+                            act(if (isPinned) "取消置顶" else "置顶", "chat.pin", p)
+                        },
+                        enabled = busy == null,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(if (isPinned) "取消置顶" else "置顶对话", maxLines = 1) },
+                        colors = ChipDefaults.secondaryChipColors(),
+                    )
+                }
+            }
+            if (opened != null && (effectiveThread > 0L || fallbackKey.isNotEmpty())) {
+                val isArchived = opened.archived
+                if (confirmArchive) {
+                    item(key = "act_archive_warn") {
+                        Note(opened.watchAsk.ifEmpty { "归档会停掉该对话的后台监控，确定归档？" }, Amber)
+                    }
+                    item(key = "act_archive_confirm") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
+                            CompactChip(
+                                onClick = { doArchive(true) },
+                                enabled = busy == null,
+                                label = { Text("确认归档", fontSize = 11.sp) },
+                                colors = ChipDefaults.primaryChipColors(backgroundColor = Red),
+                                modifier = Modifier.weight(1f),
+                            )
+                            CompactChip(
+                                onClick = { confirmArchive = false },
+                                enabled = busy == null,
+                                label = { Text("取消", fontSize = 11.sp) },
+                                colors = ChipDefaults.outlinedChipColors(contentColor = Color.White),
+                                border = ChipDefaults.outlinedChipBorder(borderColor = Line),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                } else {
+                    item(key = "act_archive") {
+                        val sub = when {
+                            isArchived -> "当前已归档"
+                            opened.archivable -> "已完结 · 建议归档"
+                            opened.watchText.isNotEmpty() -> opened.watchText
+                            else -> ""
+                        }
+                        Chip(
+                            onClick = {
+                                if (!isArchived && opened.watchAsk.isNotEmpty()) {
+                                    confirmArchive = true
+                                } else {
+                                    doArchive(!isArchived)
+                                }
+                            },
+                            enabled = busy == null,
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text(if (isArchived) "取消归档" else "归档对话", maxLines = 1) },
+                            secondaryLabel = if (sub.isNotEmpty()) ({ Text(sub, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp) }) else null,
+                            colors = if (!isArchived && opened.archivable) {
+                                ChipDefaults.outlinedChipColors(contentColor = Amber)
+                            } else {
+                                ChipDefaults.secondaryChipColors()
+                            },
+                            border = if (!isArchived && opened.archivable) ChipDefaults.outlinedChipBorder(borderColor = Amber) else ChipDefaults.chipBorder(),
+                        )
+                    }
+                }
             }
         }
         item { CompactChip(onClick = onDone, label = { Text("返回列表", fontSize = 12.sp) }, colors = ChipDefaults.childChipColors(contentColor = Faint)) }
@@ -811,7 +924,7 @@ private fun ChatScreen(
 
 /** A line across with a label in its middle: where the conversation ends and what can be done begins. */
 @Composable
-private fun Section(label: String, color: Color) {
+internal fun Section(label: String, color: Color) {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 8.dp, start = 14.dp, end = 14.dp)) {
         Box(Modifier.weight(1f).height(1.dp).background(Line))
         Text(label, color = color, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 8.dp))
@@ -852,8 +965,8 @@ private fun EntryBubble(
             fontWeight = FontWeight.Medium,
             maxLines = 1,
         )
-        if (e.text.isNotBlank()) {
-            Text(e.text.take(800), fontSize = 13.sp, color = Color.White)
+        if (e.blocks.isNotEmpty() || e.text.isNotBlank()) {
+            EntryBlocksContent(seq = e.seq, blocks = e.blocks, fallbackText = e.text)
         }
         for (att in e.attachments) {
             val sessionKey = att.owner.ifEmpty { fallbackSessionKey }
@@ -1543,7 +1656,13 @@ private fun ModelPickScreen(
 // --- writing a reply: the system's keyboard, or speech where the watch has a recognizer ---
 
 @Composable
-private fun WriteScreen(chat: Chat, onDone: () -> Unit) {
+private fun WriteScreen(
+    chat: Chat,
+    replySeq: Long = 0L,
+    placeholder: String = "",
+    onDone: () -> Unit,
+) {
+    val isCardReply = replySeq > 0L && chat.thread > 0L
     var text by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var sending by remember { mutableStateOf(false) }
@@ -1566,10 +1685,21 @@ private fun WriteScreen(chat: Chat, onDone: () -> Unit) {
         sending = true
         scope.launch {
             try {
-                val params = JSONObject().put("station", chat.station).put("text", t).apply {
-                    if (chat.thread > 0L) put("thread", chat.thread) else put("session", chat.session)
+                if (isCardReply) {
+                    Core.call(
+                        "decision.reply",
+                        JSONObject()
+                            .put("station", chat.station)
+                            .put("thread", chat.thread)
+                            .put("seq", replySeq)
+                            .put("text", t),
+                    )
+                } else {
+                    val params = JSONObject().put("station", chat.station).put("text", t).apply {
+                        if (chat.thread > 0L) put("thread", chat.thread) else put("session", chat.session)
+                    }
+                    Core.call("chat.send", params)
                 }
-                Core.call("chat.send", params)
                 onDone()
             } catch (e: Exception) {
                 error = e.message
@@ -1579,17 +1709,24 @@ private fun WriteScreen(chat: Chat, onDone: () -> Unit) {
     }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     Page {
-        item { ListHeader { Text("回复", maxLines = 1) } }
+        item { ListHeader { Text(if (isCardReply) "回答问题" else "回复", maxLines = 1) } }
         item {
-            BasicTextField(
-                value = text,
-                onValueChange = { text = it },
-                textStyle = TextStyle(color = Color.White, fontSize = 15.sp),
-                cursorBrush = SolidColor(Orange),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { send() }),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp).background(Bubble, RoundedCornerShape(12.dp)).padding(10.dp).focusRequester(focus),
-            )
+            Box(
+                Modifier.fillMaxWidth().padding(horizontal = 6.dp).background(Bubble, RoundedCornerShape(12.dp)).padding(10.dp),
+            ) {
+                if (text.isEmpty() && placeholder.isNotEmpty()) {
+                    Text(placeholder, color = Faint, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                BasicTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    textStyle = TextStyle(color = Color.White, fontSize = 15.sp),
+                    cursorBrush = SolidColor(Orange),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { send() }),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                )
+            }
         }
         if (canSpeak) item { Chip(onClick = { listen.launch(speech) }, label = { Text("语音输入") }, colors = ChipDefaults.secondaryChipColors(), modifier = Modifier.fillMaxWidth()) }
         error?.let { item { Note(it, Amber) } }
@@ -1597,8 +1734,8 @@ private fun WriteScreen(chat: Chat, onDone: () -> Unit) {
             Chip(
                 onClick = { send() },
                 enabled = text.isNotBlank() && !sending,
-                label = { Text(if (sending) "发送中…" else "发送") },
-                colors = ChipDefaults.primaryChipColors(backgroundColor = Orange),
+                label = { Text(if (sending) "发送中…" else if (isCardReply) "提交回答" else "发送") },
+                colors = ChipDefaults.primaryChipColors(backgroundColor = if (isCardReply) Amber else Orange, contentColor = if (isCardReply) Color.Black else Color.White),
                 modifier = Modifier.fillMaxWidth(),
             )
         }
