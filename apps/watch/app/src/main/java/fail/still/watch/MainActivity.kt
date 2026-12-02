@@ -13,11 +13,14 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -59,14 +63,17 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import androidx.wear.compose.foundation.rememberSwipeToDismissBoxState
 import androidx.wear.compose.foundation.lazy.ScalingLazyColumn
 import androidx.wear.compose.foundation.lazy.ScalingLazyListScope
@@ -104,13 +111,14 @@ internal enum class StatusFilter(val label: String) {
     NEED("待处理"),
     BUSY("进行中"),
     WATCHING("监控"),
+    ARCHIVED("已归档"),
 }
 
 private sealed interface Screen {
     data object List : Screen
     data object NewChat : Screen
     data object PickStation : Screen
-    data object PickProject : Screen
+    data object Filter : Screen
     data object Status : Screen
     data class PickModel(val station: String, val of: String, val title: String, val back: Screen) : Screen
     data class Open(val chat: Chat) : Screen
@@ -185,13 +193,17 @@ private fun Signed(sub: String) {
         var statusFilter by remember { mutableStateOf(StatusFilter.ALL) }
         // null = all projects, "" = unclassified, non-empty = specific project name
         var projectFilter by remember { mutableStateOf<String?>(null) }
-        val chatsTopic = remember(workspaceId, statusFilter, projectFilter) {
-            JSONObject().put("topic", "chats").put("scope", workspaceId).put("mine", false).apply {
-                if (statusFilter == StatusFilter.WATCHING) put("watching", true)
-                when (val pf = projectFilter) {
-                    null -> {}
-                    "" -> put("unclassified", true)
-                    else -> put("project", pf)
+        val chatsTopic = remember(workspaceId, statusFilter, projectFilter, limit) {
+            if (statusFilter == StatusFilter.ARCHIVED) {
+                JSONObject().put("topic", "archive").put("scope", workspaceId).put("limit", limit)
+            } else {
+                JSONObject().put("topic", "chats").put("scope", workspaceId).put("mine", false).apply {
+                    if (statusFilter == StatusFilter.WATCHING) put("watching", true)
+                    when (val pf = projectFilter) {
+                        null -> {}
+                        "" -> put("unclassified", true)
+                        else -> put("project", pf)
+                    }
                 }
             }
         }
@@ -208,11 +220,12 @@ private fun Signed(sub: String) {
                 newChatInfo = newChatOf(newChatState.first),
                 statusFilter = statusFilter,
                 projectFilter = projectFilter,
-                onStatusFilter = { f ->
-                    statusFilter = f
+                onOpenFilter = { screen = Screen.Filter },
+                onResetFilter = {
+                    statusFilter = StatusFilter.ALL
+                    projectFilter = null
                     limit = 30
                 },
-                onPickProject = { screen = Screen.PickProject },
                 onOpenStatus = { screen = Screen.Status },
                 listState = listState,
                 limit = limit,
@@ -228,20 +241,34 @@ private fun Signed(sub: String) {
         }
         when (val s = screen) {
             Screen.List -> renderList(true)
-            Screen.PickProject -> key("pickProject:$workspaceId") {
+            Screen.Filter -> key("filter:$workspaceId") {
                 BackHandler { screen = Screen.List }
                 SwipeToDismissBox(
                     state = rememberSwipeToDismissBoxState(),
                     backgroundKey = "list:$workspaceId",
-                    contentKey = "pickProject:$workspaceId",
+                    contentKey = "filter:$workspaceId",
                     onDismissed = { screen = Screen.List },
                 ) { isBackground ->
                     if (isBackground) renderList(false)
-                    else ProjectPickScreen(
+                    else FilterMenuScreen(
                         workspace = workspaceId,
-                        currentProject = projectFilter,
-                        onSelect = { selected ->
+                        statusFilter = statusFilter,
+                        projectFilter = projectFilter,
+                        onSelectStatus = { f ->
+                            statusFilter = f
+                            if (f == StatusFilter.ARCHIVED) projectFilter = null
+                            limit = 30
+                            screen = Screen.List
+                        },
+                        onSelectProject = { selected ->
                             projectFilter = selected
+                            if (statusFilter == StatusFilter.ARCHIVED) statusFilter = StatusFilter.ALL
+                            limit = 30
+                            screen = Screen.List
+                        },
+                        onReset = {
+                            statusFilter = StatusFilter.ALL
+                            projectFilter = null
                             limit = 30
                             screen = Screen.List
                         },
@@ -481,8 +508,8 @@ private fun ListScreen(
     newChatInfo: NewChatInfo?,
     statusFilter: StatusFilter,
     projectFilter: String?,
-    onStatusFilter: (StatusFilter) -> Unit,
-    onPickProject: () -> Unit,
+    onOpenFilter: () -> Unit,
+    onResetFilter: () -> Unit,
     onOpenStatus: () -> Unit,
     listState: ScalingLazyListState,
     limit: Int,
@@ -497,22 +524,71 @@ private fun ListScreen(
     val updateState by Updates.state.collectAsState()
     val liveWatch by LiveWatchService.state.collectAsState()
     val (value, topicErr) = chatsState
-    val all = chatsOf(value)
+    val isArchivedView = statusFilter == StatusFilter.ARCHIVED
+    val archiveData = if (isArchivedView) archiveOf(value) else null
+    val all = if (isArchivedView) archiveData?.items.orEmpty() else chatsOf(value)
     val filtered = when (statusFilter) {
-        StatusFilter.ALL, StatusFilter.WATCHING -> all
+        StatusFilter.ALL, StatusFilter.WATCHING, StatusFilter.ARCHIVED -> all
         StatusFilter.NEED -> all.filter { it.waiting || it.tone == "alert" }
         StatusFilter.BUSY -> all.filter { it.working }
     }
-    val sorted = filtered.sortedWith(
-        compareByDescending<Chat> { it.waiting }
-            .thenByDescending { it.tone == "alert" }
-            .thenByDescending { it.working }
-            .thenByDescending { it.unread }
-            .thenByDescending { it.pinned },
-    )
-    val chats = sorted.take(limit)
-    val moreInCore = (value as? JSONObject)?.optLong("more", 0L) ?: 0L
-    val hasMoreChats = sorted.size > limit || moreInCore > 0L
+    val sorted = if (isArchivedView) {
+        filtered
+    } else {
+        filtered.sortedWith(
+            compareByDescending<Chat> { it.waiting }
+                .thenByDescending { it.tone == "alert" }
+                .thenByDescending { it.working }
+                .thenByDescending { it.unread }
+                .thenByDescending { it.pinned },
+        )
+    }
+    val chats = if (isArchivedView) sorted else sorted.take(limit)
+    val moreInCore = if (isArchivedView) 0L else ((value as? JSONObject)?.optLong("more", 0L) ?: 0L)
+    val hasMoreChats = if (isArchivedView) (archiveData?.more == true) else (sorted.size > limit || moreInCore > 0L)
+    val isScrolling = listState.isScrollInProgress
+    var revealedKey by remember { mutableStateOf<String?>(null) }
+    var confirmSwipeChat by remember { mutableStateOf<Chat?>(null) }
+    var archivingKey by remember { mutableStateOf<String?>(null) }
+    var swipeErr by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(isScrolling) {
+        if (isScrolling && revealedKey != null) revealedKey = null
+    }
+    LaunchedEffect(statusFilter, projectFilter, workspace) {
+        revealedKey = null
+        confirmSwipeChat = null
+        swipeErr = null
+    }
+    fun performArchive(target: Chat, archived: Boolean) {
+        if (archivingKey != null) return
+        archivingKey = target.key
+        swipeErr = null
+        revealedKey = null
+        confirmSwipeChat = null
+        scope.launch {
+            try {
+                val p = JSONObject()
+                    .put("station", target.station)
+                    .put("archived", archived)
+                if (target.thread > 0L) p.put("thread", target.thread)
+                if (target.session.isNotEmpty()) p.put("session", target.session)
+                Core.call("chat.archive", p)
+            } catch (e: Exception) {
+                swipeErr = e.message ?: if (archived) "归档失败" else "恢复失败"
+            } finally {
+                archivingKey = null
+            }
+        }
+    }
+    fun requestSwipeAction(target: Chat) {
+        if (archivingKey != null) return
+        if (!target.archived && target.swipeAsk.isNotEmpty()) {
+            revealedKey = null
+            confirmSwipeChat = target
+        } else {
+            performArchive(target, archived = !target.archived)
+        }
+    }
     val newSummary = remember(newChatInfo) {
         if (newChatInfo == null) ""
         else listOfNotNull(
@@ -520,10 +596,17 @@ private fun ListScreen(
             newChatInfo.modelName.takeIf { it.isNotEmpty() },
         ).joinToString(" · ")
     }
-    val projectLabel = when (projectFilter) {
-        null -> "项目：全部"
-        "" -> "项目：未归类"
-        else -> "项目：$projectFilter"
+    val hasFilter = statusFilter != StatusFilter.ALL || projectFilter != null
+    val filterSummary = remember(statusFilter, projectFilter) {
+        val parts = buildList {
+            if (statusFilter != StatusFilter.ALL) add(statusFilter.label)
+            when (projectFilter) {
+                null -> {}
+                "" -> add("未归类")
+                else -> add(projectFilter)
+            }
+        }
+        if (parts.isEmpty()) "筛选 ›" else "筛选：${parts.joinToString(" · ")} ›"
     }
     if (active) {
         LaunchedEffect(workspace) { Core.fire("client.focus", JSONObject().put("visible", true).put("focused", true).put("chat", JSONObject.NULL).put("workspace", workspace)) }
@@ -561,59 +644,93 @@ private fun ListScreen(
             }
         }
         updateBannerItems(updateState, context)
-        // #7: Compact status + project filters
-        item(key = "filter_row_1") {
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
-                for (f in listOf(StatusFilter.ALL, StatusFilter.NEED)) {
-                    val on = statusFilter == f
-                    CompactChip(
-                        onClick = { onStatusFilter(f) },
-                        label = { Text(f.label, maxLines = 1, fontSize = 11.sp) },
-                        colors = if (on) ChipDefaults.primaryChipColors(backgroundColor = Orange) else ChipDefaults.outlinedChipColors(contentColor = Faint),
-                        border = if (on) ChipDefaults.chipBorder() else ChipDefaults.outlinedChipBorder(borderColor = Line),
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-        }
-        item(key = "filter_row_2") {
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
-                for (f in listOf(StatusFilter.BUSY, StatusFilter.WATCHING)) {
-                    val on = statusFilter == f
-                    CompactChip(
-                        onClick = { onStatusFilter(f) },
-                        label = { Text(f.label, maxLines = 1, fontSize = 11.sp) },
-                        colors = if (on) ChipDefaults.primaryChipColors(backgroundColor = Orange) else ChipDefaults.outlinedChipColors(contentColor = Faint),
-                        border = if (on) ChipDefaults.chipBorder() else ChipDefaults.outlinedChipBorder(borderColor = Line),
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-        }
-        item(key = "filter_project") {
-            val activeProj = projectFilter != null
+        // #7: Low-presence secondary menu trigger for status & project filters
+        item(key = "filter_menu_trigger") {
             CompactChip(
-                onClick = onPickProject,
-                label = { Text(projectLabel, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp) },
-                colors = if (activeProj) ChipDefaults.outlinedChipColors(contentColor = Orange) else ChipDefaults.outlinedChipColors(contentColor = Faint),
-                border = ChipDefaults.outlinedChipBorder(borderColor = if (activeProj) Orange else Line),
+                onClick = onOpenFilter,
+                label = { Text(filterSummary, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp) },
+                colors = if (hasFilter) {
+                    ChipDefaults.outlinedChipColors(contentColor = Orange)
+                } else {
+                    ChipDefaults.childChipColors(contentColor = Faint)
+                },
+                border = if (hasFilter) ChipDefaults.outlinedChipBorder(borderColor = Orange) else ChipDefaults.chipBorder(),
             )
         }
         if (topicErr != null) item { Note(topicErr, Amber) }
         else if (value == null) item { CircularProgressIndicator() }
         (value as? JSONObject)?.optJSONObject("trouble")?.optString("text")?.takeIf { it.isNotEmpty() }?.let { item { Note(it, Amber) } }
+        archiveData?.note?.takeIf { it.isNotEmpty() }?.let { item(key = "archive_note") { Note(it, Amber) } }
+        swipeErr?.let { item(key = "swipe_err") { Note(it, Amber) } }
         if (value != null && chats.isEmpty()) {
-            val emptyHint = if (statusFilter != StatusFilter.ALL || projectFilter != null) "当前筛选下没有对话" else "没有对话"
+            val emptyHint = if (isArchivedView) "没有已归档的对话" else if (hasFilter) "当前筛选下没有对话" else "没有对话"
             item { Note(emptyHint) }
+            if (hasFilter) {
+                item(key = "filter_empty_reset") {
+                    CompactChip(
+                        onClick = onResetFilter,
+                        label = { Text("重置筛选", fontSize = 11.sp) },
+                        colors = ChipDefaults.outlinedChipColors(contentColor = Faint),
+                        border = ChipDefaults.outlinedChipBorder(borderColor = Line),
+                    )
+                }
+            }
         }
-        for (c in chats) item(key = c.key) { ChatChip(c) { onOpen(c) } }
+        for (c in chats) {
+            item(key = c.key) {
+                SwipeableChatRow(
+                    c = c,
+                    isScrolling = isScrolling,
+                    isRevealed = revealedKey == c.key,
+                    busy = archivingKey == c.key,
+                    onReveal = { revealedKey = c.key },
+                    onDismissReveal = { if (revealedKey == c.key) revealedKey = null },
+                    onOpen = {
+                        revealedKey = null
+                        confirmSwipeChat = null
+                        onOpen(c)
+                    },
+                    onSwipeAction = { requestSwipeAction(c) },
+                )
+            }
+            if (confirmSwipeChat?.key == c.key) {
+                item(key = "confirm:${c.key}") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp)
+                            .background(Color(0xFF2A1C16), RoundedCornerShape(14.dp))
+                            .border(1.dp, Amber, RoundedCornerShape(14.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(c.swipeAsk, color = Color.White, fontSize = 11.sp, textAlign = TextAlign.Center)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            CompactChip(
+                                onClick = { confirmSwipeChat = null },
+                                label = { Text("取消", maxLines = 1, fontSize = 11.sp) },
+                                colors = ChipDefaults.secondaryChipColors(),
+                                modifier = Modifier.weight(1f),
+                            )
+                            CompactChip(
+                                onClick = { performArchive(c, archived = true) },
+                                label = { Text("归档", maxLines = 1, fontSize = 11.sp) },
+                                colors = ChipDefaults.primaryChipColors(backgroundColor = Color(0xFFC94A38)),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+        }
         if (hasMoreChats) {
             item {
                 CompactChip(
                     onClick = {
                         val next = limit + 30
                         onLimit(next)
-                        if (next > all.size && moreInCore > 0L) {
+                        if (!isArchivedView && next > all.size && moreInCore > 0L) {
                             scope.launch {
                                 runCatching {
                                     val p = JSONObject().put("scope", workspace).put("mine", false).put("rows", next).apply {
@@ -781,7 +898,116 @@ private fun ScalingLazyListScope.updateBannerItems(state: UpdateState, context: 
 }
 
 @Composable
-private fun ChatChip(c: Chat, onClick: () -> Unit) {
+private fun SwipeableChatRow(
+    c: Chat,
+    isScrolling: Boolean,
+    isRevealed: Boolean,
+    busy: Boolean,
+    onReveal: () -> Unit,
+    onDismissReveal: () -> Unit,
+    onOpen: () -> Unit,
+    onSwipeAction: () -> Unit,
+) {
+    val canSwipe = c.swipeArchive || c.archived
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val revealPx = with(density) { 74.dp.toPx() }
+    val triggerPx = with(density) { 126.dp.toPx() }
+    val maxDragPx = with(density) { 160.dp.toPx() }
+    val offsetX = remember(c.key) { Animatable(0f) }
+
+    LaunchedEffect(isRevealed) {
+        if (!isRevealed && offsetX.value != 0f) offsetX.animateTo(0f)
+    }
+
+    Box(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp))) {
+        if (canSwipe && (offsetX.value < -1f || isRevealed)) {
+            val willAutoTrigger = offsetX.value <= -triggerPx
+            val bgColor = when {
+                c.archived && willAutoTrigger -> Color(0xFF39874D)
+                c.archived -> Color(0xFF2E6B3E)
+                willAutoTrigger -> Color(0xFFE04C38)
+                else -> Color(0xFFC94A38)
+            }
+            val actionText = when {
+                busy -> "处理中"
+                c.archived && willAutoTrigger -> "松手恢复"
+                c.archived -> "恢复"
+                willAutoTrigger -> "松手归档"
+                else -> "归档"
+            }
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(bgColor)
+                    .clickable(enabled = !busy) { onSwipeAction() }
+                    .padding(end = 14.dp),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                Text(actionText, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+                .pointerInput(c.key, canSwipe, busy) {
+                    if (!canSwipe) return@pointerInput
+                    detectHorizontalDragGestures(
+                        onHorizontalDrag = { change, dragAmount ->
+                            if (busy) return@detectHorizontalDragGestures
+                            val next = (offsetX.value + dragAmount).coerceIn(-maxDragPx, 0f)
+                            if (next != offsetX.value || offsetX.value < 0f) {
+                                change.consume()
+                                scope.launch { offsetX.snapTo(next) }
+                            }
+                        },
+                        onDragEnd = {
+                            if (busy) return@detectHorizontalDragGestures
+                            scope.launch {
+                                when {
+                                    offsetX.value <= -triggerPx -> {
+                                        offsetX.animateTo(0f)
+                                        onSwipeAction()
+                                    }
+                                    offsetX.value <= -revealPx * 0.45f -> {
+                                        onReveal()
+                                        offsetX.animateTo(-revealPx)
+                                    }
+                                    else -> {
+                                        onDismissReveal()
+                                        offsetX.animateTo(0f)
+                                    }
+                                }
+                            }
+                        },
+                        onDragCancel = {
+                            scope.launch {
+                                onDismissReveal()
+                                offsetX.animateTo(0f)
+                            }
+                        },
+                    )
+                },
+        ) {
+            ChatChip(
+                c = c,
+                isScrolling = isScrolling || offsetX.value < -1f,
+                onClick = {
+                    if (isRevealed || offsetX.value < -4f) {
+                        onDismissReveal()
+                        scope.launch { offsetX.animateTo(0f) }
+                    } else {
+                        onOpen()
+                    }
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChatChip(c: Chat, isScrolling: Boolean, onClick: () -> Unit) {
     val dot = when {
         c.tone == "alert" -> Red
         c.waiting -> Amber
@@ -793,13 +1019,27 @@ private fun ChatChip(c: Chat, onClick: () -> Unit) {
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
         label = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 if (dot != null) Box(Modifier.size(7.dp).background(dot, RoundedCornerShape(4.dp)))
+                val titleMod = Modifier
+                    .weight(1f)
+                    .padding(start = if (dot != null) 5.dp else 0.dp)
+                    .let { m ->
+                        if (!isScrolling) {
+                            m.basicMarquee(
+                                iterations = Int.MAX_VALUE,
+                                repeatDelayMillis = 2500,
+                                initialDelayMillis = 1200,
+                                velocity = 28.dp,
+                            )
+                        } else m
+                    }
                 Text(
                     (if (c.pinned) "📌 " else "") + c.title,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(start = if (dot != null) 5.dp else 0.dp),
+                    softWrap = false,
+                    overflow = if (isScrolling) TextOverflow.Ellipsis else TextOverflow.Clip,
+                    modifier = titleMod,
                 )
             }
         },
@@ -1039,7 +1279,7 @@ private fun ChatScreen(
                 )
             }
         }
-        if (agent != null || opened != null) {
+        if (opened != null) {
             item { Section("配置与操作", Faint) }
             if (agent != null) {
                 item(key = "act_history") {
@@ -1063,9 +1303,8 @@ private fun ChatScreen(
                     )
                 }
             }
-            val op = opened
-            if (op != null && op.pinned != null && fallbackKey.isNotEmpty()) {
-                val isPinned = op.pinned
+            if (opened.pinned != null && fallbackKey.isNotEmpty()) {
+                val isPinned = opened.pinned
                 item(key = "act_pin") {
                     Chip(
                         onClick = {
@@ -1083,11 +1322,11 @@ private fun ChatScreen(
                     )
                 }
             }
-            if (op != null && (effectiveThread > 0L || fallbackKey.isNotEmpty())) {
-                val isArchived = op.archived
+            if (effectiveThread > 0L || fallbackKey.isNotEmpty()) {
+                val isArchived = opened.archived
                 if (confirmArchive) {
                     item(key = "act_archive_warn") {
-                        Note(op.watchAsk.ifEmpty { "归档会停掉该对话的后台监控，确定归档？" }, Amber)
+                        Note(opened.watchAsk.ifEmpty { "归档会停掉该对话的后台监控，确定归档？" }, Amber)
                     }
                     item(key = "act_archive_confirm") {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
@@ -1112,13 +1351,13 @@ private fun ChatScreen(
                     item(key = "act_archive") {
                         val sub = when {
                             isArchived -> "当前已归档"
-                            op.archivable -> "已完结 · 建议归档"
-                            op.watchText.isNotEmpty() -> op.watchText
+                            opened.archivable -> "已完结 · 建议归档"
+                            opened.watchText.isNotEmpty() -> opened.watchText
                             else -> ""
                         }
                         Chip(
                             onClick = {
-                                if (!isArchived && op.watchAsk.isNotEmpty()) {
+                                if (!isArchived && opened.watchAsk.isNotEmpty()) {
                                     confirmArchive = true
                                 } else {
                                     doArchive(!isArchived)
@@ -1128,12 +1367,12 @@ private fun ChatScreen(
                             modifier = Modifier.fillMaxWidth(),
                             label = { Text(if (isArchived) "取消归档" else "归档对话", maxLines = 1) },
                             secondaryLabel = if (sub.isNotEmpty()) ({ Text(sub, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp) }) else null,
-                            colors = if (!isArchived && op.archivable) {
+                            colors = if (!isArchived && opened.archivable) {
                                 ChipDefaults.outlinedChipColors(contentColor = Amber)
                             } else {
                                 ChipDefaults.secondaryChipColors()
                             },
-                            border = if (!isArchived && op.archivable) ChipDefaults.outlinedChipBorder(borderColor = Amber) else ChipDefaults.chipBorder(),
+                            border = if (!isArchived && opened.archivable) ChipDefaults.outlinedChipBorder(borderColor = Amber) else ChipDefaults.chipBorder(),
                         )
                     }
                 }

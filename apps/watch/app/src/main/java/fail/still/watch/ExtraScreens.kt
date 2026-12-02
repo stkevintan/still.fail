@@ -37,28 +37,79 @@ import org.json.JSONObject
 internal val Green = Color(0xFF4CAF6A)
 private val CodeBg = Color(0xFF141619)
 
-// --- #7: Project picker screen (on-demand `projects` topic) ---
+// --- #7: Secondary filter menu (status + on-demand `projects` topic) ---
 
 @Composable
-internal fun ProjectPickScreen(
+internal fun FilterMenuScreen(
     workspace: String,
-    currentProject: String?,
-    onSelect: (String?) -> Unit,
+    statusFilter: StatusFilter,
+    projectFilter: String?,
+    onSelectStatus: (StatusFilter) -> Unit,
+    onSelectProject: (String?) -> Unit,
+    onReset: () -> Unit,
     onDone: () -> Unit,
 ) {
     val (value, err) = followState(JSONObject().put("topic", "projects").put("scope", workspace))
     val data = remember(value) { projectsOf(value) }
     val state = rememberScalingLazyListState()
+    val hasFilter = statusFilter != StatusFilter.ALL || projectFilter != null
 
     Page(state) {
-        item { ListHeader { Text("按项目筛选", maxLines = 1) } }
+        item { ListHeader { Text("筛选对话", maxLines = 1) } }
+        if (hasFilter) {
+            item(key = "filter_reset") {
+                CompactChip(
+                    onClick = onReset,
+                    label = { Text("重置为全部", fontSize = 11.sp) },
+                    colors = ChipDefaults.outlinedChipColors(contentColor = Orange),
+                    border = ChipDefaults.outlinedChipBorder(borderColor = Orange),
+                )
+            }
+        }
+        item(key = "sec_status") { Section("按状态", Faint) }
+        item(key = "status_row_1") {
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
+                for (f in listOf(StatusFilter.ALL, StatusFilter.NEED)) {
+                    val on = statusFilter == f
+                    CompactChip(
+                        onClick = { onSelectStatus(f) },
+                        label = { Text(f.label, maxLines = 1, fontSize = 11.sp) },
+                        colors = if (on) ChipDefaults.primaryChipColors(backgroundColor = Orange) else ChipDefaults.secondaryChipColors(),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+        item(key = "status_row_2") {
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
+                for (f in listOf(StatusFilter.BUSY, StatusFilter.WATCHING)) {
+                    val on = statusFilter == f
+                    CompactChip(
+                        onClick = { onSelectStatus(f) },
+                        label = { Text(f.label, maxLines = 1, fontSize = 11.sp) },
+                        colors = if (on) ChipDefaults.primaryChipColors(backgroundColor = Orange) else ChipDefaults.secondaryChipColors(),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+        item(key = "status_row_3") {
+            val on = statusFilter == StatusFilter.ARCHIVED
+            CompactChip(
+                onClick = { onSelectStatus(StatusFilter.ARCHIVED) },
+                label = { Text(StatusFilter.ARCHIVED.label, maxLines = 1, fontSize = 11.sp) },
+                colors = if (on) ChipDefaults.primaryChipColors(backgroundColor = Orange) else ChipDefaults.secondaryChipColors(),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+            )
+        }
+        item(key = "sec_project") { Section("按项目", Faint) }
         if (err != null) item { Note(err, Amber) }
         else if (data == null) item { CircularProgressIndicator() }
 
         item(key = "proj_all") {
-            val selected = currentProject == null
+            val selected = projectFilter == null
             Chip(
-                onClick = { onSelect(null) },
+                onClick = { onSelectProject(null) },
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("全部项目", maxLines = 1) },
                 secondaryLabel = data?.let { d ->
@@ -69,9 +120,9 @@ internal fun ProjectPickScreen(
         }
         if (data != null && data.unclassifiedCount > 0) {
             item(key = "proj_unclassified") {
-                val selected = currentProject == ""
+                val selected = projectFilter == ""
                 Chip(
-                    onClick = { onSelect("") },
+                    onClick = { onSelectProject("") },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("未归类", maxLines = 1) },
                     secondaryLabel = { Text("${data.unclassifiedCount} 个对话", fontSize = 11.sp) },
@@ -82,7 +133,7 @@ internal fun ProjectPickScreen(
         if (data != null) {
             for (p in data.items) {
                 item(key = "proj:${p.name}") {
-                    val selected = currentProject == p.name
+                    val selected = projectFilter == p.name
                     val meta = buildList {
                         add("${p.chatCount}个")
                         if (p.askingCount > 0) add("待处理 ${p.askingCount}")
@@ -90,7 +141,7 @@ internal fun ProjectPickScreen(
                         if (p.alertCount > 0) add("异常 ${p.alertCount}")
                     }.joinToString(" · ")
                     Chip(
-                        onClick = { onSelect(p.name) },
+                        onClick = { onSelectProject(p.name) },
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text(p.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         secondaryLabel = { Text(meta, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp) },

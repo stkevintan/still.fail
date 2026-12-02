@@ -111,13 +111,23 @@ data class Chat(
     val stationName: String = "",
     /** Project name ("": cross-project/unclassified, non-empty: project name). */
     val project: String = "",
-    /** Non-empty when opening a freshly created chat before its real thread id arrives. */
+    /** Non-empty when opening a freshly created chat before its real thread id arrives, or from row.session. */
     val session: String = "",
+    val archived: Boolean = false,
+    val swipeArchive: Boolean = false,
+    val swipeAsk: String = "",
 ) {
     val key: String get() = if (thread > 0L) "$station/$thread" else "$station/$session"
     val waiting: Boolean get() = tone == "wait"
     val working: Boolean get() = tone == "busy"
 }
+
+data class ArchiveData(
+    val items: List<Chat>,
+    val total: Int,
+    val more: Boolean,
+    val note: String,
+)
 
 data class Attachment(
     val name: String,
@@ -247,8 +257,50 @@ fun chatsOf(value: Any?): List<Chat> {
             pinned = r.optBoolean("pinned"),
             stationName = r.str("stationName"),
             project = r.str("project"),
+            session = r.str("session"),
+            archived = r.optBoolean("archived"),
+            swipeArchive = r.optBoolean("swipeArchive", true),
+            swipeAsk = r.str("swipeAsk"),
         )
     }
+}
+
+/** The `archive` topic's rows (ArchiveView: grouped by archived day, newest first). */
+fun archiveOf(value: Any?): ArchiveData? {
+    val v = value as? JSONObject ?: return null
+    val items = v.optJSONArray("days").objects().flatMap { day ->
+        val dayLabel = day.str("label")
+        day.optJSONArray("items").objects().mapNotNull { r ->
+            val station = r.str("station")
+            val thread = r.optLong("thread", 0L)
+            val session = r.str("session")
+            if (station.isEmpty() || (thread == 0L && session.isEmpty())) return@mapNotNull null
+            val clock = r.str("clock")
+            val how = r.str("how")
+            val last = plain(r.str("last"))
+            val prefix = listOf(dayLabel, clock, how).filter { it.isNotEmpty() }.joinToString(" · ")
+            val line = listOf(prefix, last).filter { it.isNotEmpty() }.joinToString("\n")
+            Chat(
+                station = station,
+                thread = thread,
+                title = r.str("title").ifEmpty { if (thread > 0L) "对话 $thread" else session },
+                line = line,
+                tone = "",
+                unread = false,
+                pinned = false,
+                stationName = r.str("place"),
+                session = session,
+                archived = true,
+                swipeArchive = true,
+            )
+        }
+    }
+    return ArchiveData(
+        items = items,
+        total = v.optInt("total", items.size),
+        more = v.optBoolean("more"),
+        note = v.str("note"),
+    )
 }
 
 private val IMAGE_EXT = setOf("png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "heic", "heif", "avif", "svg")
