@@ -116,6 +116,7 @@ internal enum class StatusFilter(val label: String) {
 
 private sealed interface Screen {
     data object List : Screen
+    data object Workspaces : Screen
     data object NewChat : Screen
     data object PickStation : Screen
     data object Filter : Screen
@@ -175,18 +176,22 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun Signed(sub: String) {
     var screen by remember { mutableStateOf<Screen>(Screen.List) }
-    var wsIndex by remember { mutableStateOf(0) }
+    var selectedWsId by remember { mutableStateOf("") }
     val workspaces = follow(JSONObject().put("topic", "workspaces")) as? JSONArray
     val mine = (0 until (workspaces?.length() ?: 0)).map { workspaces!!.getJSONObject(it) }.firstOrNull { it.optJSONObject("account")?.optString("sub") == sub }
     val wsArray = mine?.optJSONArray("workspaces")
-    val wsCount = wsArray?.length() ?: 0
-    val workspace = if (wsCount > 0) wsArray!!.optJSONObject(wsIndex % wsCount) else null
-    if (workspace == null) {
+    val wsList = (0 until (wsArray?.length() ?: 0)).mapNotNull { i ->
+        val obj = wsArray!!.optJSONObject(i) ?: return@mapNotNull null
+        val id = obj.optString("id")
+        if (id.isEmpty()) null else id to obj.optString("name").ifEmpty { id }
+    }
+    val wsCount = wsList.size
+    val currentWs = wsList.firstOrNull { it.first == selectedWsId } ?: wsList.firstOrNull()
+    if (currentWs == null) {
         Page { item { CircularProgressIndicator() }; item { Note(if (mine != null && mine.optBoolean("loaded")) "这个账号还没有 workspace" else "正在读取 workspace…") } }
         return
     }
-    val workspaceId = workspace.optString("id")
-    val workspaceName = workspace.optString("name")
+    val (workspaceId, workspaceName) = currentWs
     val newChatState = followState(JSONObject().put("topic", "newChat").put("scope", workspaceId))
     key(workspaceId) {
         var limit by remember { mutableStateOf(30) }
@@ -215,7 +220,6 @@ private fun Signed(sub: String) {
                 workspace = workspaceId,
                 name = workspaceName,
                 wsCount = wsCount,
-                wsIndex = wsIndex % wsCount,
                 chatsState = chatsState,
                 newChatInfo = newChatOf(newChatState.first),
                 statusFilter = statusFilter,
@@ -231,16 +235,33 @@ private fun Signed(sub: String) {
                 limit = limit,
                 onLimit = { limit = it },
                 active = active,
-                onSwitchWs = {
-                    wsIndex = (wsIndex + 1) % wsCount
-                    screen = Screen.List
-                },
+                onOpenWorkspaces = { screen = Screen.Workspaces },
                 onNewChat = { screen = Screen.NewChat },
                 onOpen = { screen = Screen.Open(it) },
             )
         }
         when (val s = screen) {
             Screen.List -> renderList(true)
+            Screen.Workspaces -> key("workspaces:$workspaceId") {
+                BackHandler { screen = Screen.List }
+                SwipeToDismissBox(
+                    state = rememberSwipeToDismissBoxState(),
+                    backgroundKey = "list:$workspaceId",
+                    contentKey = "workspaces:$workspaceId",
+                    onDismissed = { screen = Screen.List },
+                ) { isBackground ->
+                    if (isBackground) renderList(false)
+                    else WorkspacePickScreen(
+                        workspaces = wsList,
+                        currentId = workspaceId,
+                        onSelect = { id ->
+                            selectedWsId = id
+                            screen = Screen.List
+                        },
+                        onDone = { screen = Screen.List },
+                    )
+                }
+            }
             Screen.Filter -> key("filter:$workspaceId") {
                 BackHandler { screen = Screen.List }
                 SwipeToDismissBox(
@@ -503,7 +524,6 @@ private fun ListScreen(
     workspace: String,
     name: String,
     wsCount: Int,
-    wsIndex: Int,
     chatsState: Pair<Any?, String?>,
     newChatInfo: NewChatInfo?,
     statusFilter: StatusFilter,
@@ -515,7 +535,7 @@ private fun ListScreen(
     limit: Int,
     onLimit: (Int) -> Unit,
     active: Boolean,
-    onSwitchWs: () -> Unit,
+    onOpenWorkspaces: () -> Unit,
     onNewChat: () -> Unit,
     onOpen: (Chat) -> Unit,
 ) {
@@ -612,15 +632,24 @@ private fun ListScreen(
         LaunchedEffect(workspace) { Core.fire("client.focus", JSONObject().put("visible", true).put("focused", true).put("chat", JSONObject.NULL).put("workspace", workspace)) }
     }
     Page(listState) {
-        item { ListHeader { Text(name.ifEmpty { "still.fail" }, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
-        if (wsCount > 1) {
-            item {
+        item(key = "ws_header") {
+            val title = name.ifEmpty { "still.fail" }
+            if (wsCount > 1) {
                 CompactChip(
-                    onClick = onSwitchWs,
-                    label = { Text("切换空间 (${wsIndex + 1}/$wsCount)", fontSize = 11.sp) },
-                    colors = ChipDefaults.outlinedChipColors(contentColor = Faint),
-                    border = ChipDefaults.outlinedChipBorder(borderColor = Line),
+                    onClick = onOpenWorkspaces,
+                    label = {
+                        Text(
+                            "$title ▾",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    },
+                    colors = ChipDefaults.childChipColors(contentColor = Color.White),
                 )
+            } else {
+                ListHeader { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             }
         }
         item(key = "newChatBtn") {
@@ -806,6 +835,37 @@ private fun ListScreen(
             CompactChip(
                 onClick = { scope.launch { runCatching { Core.call("auth.signOut", JSONObject().put("account", sub)) }.onFailure { Log.w("sfwatch", "signOut: $it") } } },
                 label = { Text("退出登录", fontSize = 12.sp) },
+                colors = ChipDefaults.childChipColors(contentColor = Faint),
+            )
+        }
+    }
+}
+
+@Composable
+private fun WorkspacePickScreen(
+    workspaces: List<Pair<String, String>>,
+    currentId: String,
+    onSelect: (String) -> Unit,
+    onDone: () -> Unit,
+) {
+    Page {
+        item { ListHeader { Text("选择空间") } }
+        for ((id, wsName) in workspaces) {
+            val selected = id == currentId
+            item(key = "ws:$id") {
+                Chip(
+                    onClick = { onSelect(id) },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text(wsName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    secondaryLabel = if (selected) ({ Text("当前空间", fontSize = 11.sp) }) else null,
+                    colors = if (selected) ChipDefaults.primaryChipColors(backgroundColor = Orange) else ChipDefaults.secondaryChipColors(),
+                )
+            }
+        }
+        item(key = "ws_back") {
+            CompactChip(
+                onClick = onDone,
+                label = { Text("返回", fontSize = 11.sp) },
                 colors = ChipDefaults.childChipColors(contentColor = Faint),
             )
         }
