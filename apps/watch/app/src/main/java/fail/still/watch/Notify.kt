@@ -27,10 +27,16 @@ import java.util.concurrent.TimeUnit
 class WatchApp : Application() {
     override fun onCreate() {
         super.onCreate()
-        getSystemService(NotificationManager::class.java).createNotificationChannel(
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
             NotificationChannel(Notify.CHANNEL, "对话", NotificationManager.IMPORTANCE_HIGH).apply {
                 enableVibration(true)
                 vibrationPattern = longArrayOf(0, 180, 120, 180)
+            },
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(LiveWatchService.CHANNEL, "盯紧模式", NotificationManager.IMPORTANCE_LOW).apply {
+                setShowBadge(false)
             },
         )
         Core.ensure(this)

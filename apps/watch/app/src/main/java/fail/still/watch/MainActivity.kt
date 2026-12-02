@@ -99,18 +99,28 @@ internal val Mine = Color(0xFF3A2A22)
 internal val Line = Color(0xFF3C4043)
 internal val Faint = Color(0xFF9AA0A6)
 
+internal enum class StatusFilter(val label: String) {
+    ALL("全部"),
+    NEED("待处理"),
+    BUSY("进行中"),
+    WATCHING("监控"),
+}
+
 private sealed interface Screen {
     data object List : Screen
     data object NewChat : Screen
     data object PickStation : Screen
+    data object PickProject : Screen
+    data object Status : Screen
     data class PickModel(val station: String, val of: String, val title: String, val back: Screen) : Screen
     data class Open(val chat: Chat) : Screen
+    data class History(val chat: Chat, val agentKey: String) : Screen
     data class Write(val chat: Chat, val replySeq: Long = 0L, val placeholder: String = "") : Screen
 }
 
 /** A topic followed while the composable that asks for it is shown: its value and error. */
 @Composable
-private fun followState(topic: JSONObject?): Pair<Any?, String?> {
+internal fun followState(topic: JSONObject?): Pair<Any?, String?> {
     val key = topic?.toString()
     val sub = remember(key) { topic?.let { Core.subscribe(it) } }
     DisposableEffect(key) { onDispose { sub?.close() } }
@@ -118,7 +128,7 @@ private fun followState(topic: JSONObject?): Pair<Any?, String?> {
 }
 
 @Composable
-private fun follow(topic: JSONObject?): Any? = followState(topic).first
+internal fun follow(topic: JSONObject?): Any? = followState(topic).first
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -169,10 +179,23 @@ private fun Signed(sub: String) {
     }
     val workspaceId = workspace.optString("id")
     val workspaceName = workspace.optString("name")
-    val chatsState = followState(JSONObject().put("topic", "chats").put("scope", workspaceId).put("mine", false))
     val newChatState = followState(JSONObject().put("topic", "newChat").put("scope", workspaceId))
     key(workspaceId) {
         var limit by remember { mutableStateOf(30) }
+        var statusFilter by remember { mutableStateOf(StatusFilter.ALL) }
+        // null = all projects, "" = unclassified, non-empty = specific project name
+        var projectFilter by remember { mutableStateOf<String?>(null) }
+        val chatsTopic = remember(workspaceId, statusFilter, projectFilter) {
+            JSONObject().put("topic", "chats").put("scope", workspaceId).put("mine", false).apply {
+                if (statusFilter == StatusFilter.WATCHING) put("watching", true)
+                when (val pf = projectFilter) {
+                    null -> {}
+                    "" -> put("unclassified", true)
+                    else -> put("project", pf)
+                }
+            }
+        }
+        val chatsState = followState(chatsTopic)
         val listState = rememberScalingLazyListState()
         val renderList: @Composable (Boolean) -> Unit = { active ->
             ListScreen(
@@ -183,6 +206,14 @@ private fun Signed(sub: String) {
                 wsIndex = wsIndex % wsCount,
                 chatsState = chatsState,
                 newChatInfo = newChatOf(newChatState.first),
+                statusFilter = statusFilter,
+                projectFilter = projectFilter,
+                onStatusFilter = { f ->
+                    statusFilter = f
+                    limit = 30
+                },
+                onPickProject = { screen = Screen.PickProject },
+                onOpenStatus = { screen = Screen.Status },
                 listState = listState,
                 limit = limit,
                 onLimit = { limit = it },
@@ -197,6 +228,42 @@ private fun Signed(sub: String) {
         }
         when (val s = screen) {
             Screen.List -> renderList(true)
+            Screen.PickProject -> key("pickProject:$workspaceId") {
+                BackHandler { screen = Screen.List }
+                SwipeToDismissBox(
+                    state = rememberSwipeToDismissBoxState(),
+                    backgroundKey = "list:$workspaceId",
+                    contentKey = "pickProject:$workspaceId",
+                    onDismissed = { screen = Screen.List },
+                ) { isBackground ->
+                    if (isBackground) renderList(false)
+                    else ProjectPickScreen(
+                        workspace = workspaceId,
+                        currentProject = projectFilter,
+                        onSelect = { selected ->
+                            projectFilter = selected
+                            limit = 30
+                            screen = Screen.List
+                        },
+                        onDone = { screen = Screen.List },
+                    )
+                }
+            }
+            Screen.Status -> key("status:$workspaceId") {
+                BackHandler { screen = Screen.List }
+                SwipeToDismissBox(
+                    state = rememberSwipeToDismissBoxState(),
+                    backgroundKey = "list:$workspaceId",
+                    contentKey = "status:$workspaceId",
+                    onDismissed = { screen = Screen.List },
+                ) { isBackground ->
+                    if (isBackground) renderList(false)
+                    else StatusScreen(
+                        workspace = workspaceId,
+                        onDone = { screen = Screen.List },
+                    )
+                }
+            }
             Screen.NewChat -> key("newChat:$workspaceId") {
                 BackHandler { screen = Screen.List }
                 SwipeToDismissBox(
@@ -274,6 +341,9 @@ private fun Signed(sub: String) {
                             onPickModel = { updated, agentKey ->
                                 screen = Screen.PickModel(updated.station, "session:$agentKey", "调整模型", Screen.Open(updated))
                             },
+                            onOpenHistory = { updated, agentKey ->
+                                screen = Screen.History(updated, agentKey)
+                            },
                             onOpenImage = { sessionKey, att -> viewingImage = sessionKey to att },
                             onDone = { screen = Screen.List },
                         )
@@ -286,6 +356,23 @@ private fun Signed(sub: String) {
                             onClose = { viewingImage = null },
                         )
                     }
+                }
+            }
+            is Screen.History -> key("history:${s.chat.station}:${s.agentKey}") {
+                BackHandler { screen = Screen.Open(s.chat) }
+                SwipeToDismissBox(
+                    state = rememberSwipeToDismissBoxState(),
+                    backgroundKey = "open:${s.chat.key}",
+                    contentKey = "history:${s.agentKey}",
+                    onDismissed = { screen = Screen.Open(s.chat) },
+                ) { isBackground ->
+                    if (isBackground) Box(Modifier.fillMaxSize().background(Color.Black))
+                    else HistoryScreen(
+                        station = s.chat.station,
+                        agentKey = s.agentKey,
+                        chatTitle = s.chat.title,
+                        onDone = { screen = Screen.Open(s.chat) },
+                    )
                 }
             }
             is Screen.Write -> key("write:${s.chat.key}:${s.replySeq}") {
@@ -305,7 +392,7 @@ private fun Signed(sub: String) {
 }
 
 @Composable
-private fun Page(state: ScalingLazyListState = rememberScalingLazyListState(), content: ScalingLazyListScope.() -> Unit) {
+internal fun Page(state: ScalingLazyListState = rememberScalingLazyListState(), content: ScalingLazyListScope.() -> Unit) {
     Scaffold(
         modifier = Modifier.background(Color.Black),
         timeText = { TimeText() },
@@ -392,6 +479,11 @@ private fun ListScreen(
     wsIndex: Int,
     chatsState: Pair<Any?, String?>,
     newChatInfo: NewChatInfo?,
+    statusFilter: StatusFilter,
+    projectFilter: String?,
+    onStatusFilter: (StatusFilter) -> Unit,
+    onPickProject: () -> Unit,
+    onOpenStatus: () -> Unit,
     listState: ScalingLazyListState,
     limit: Int,
     onLimit: (Int) -> Unit,
@@ -403,9 +495,15 @@ private fun ListScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val updateState by Updates.state.collectAsState()
+    val liveWatch by LiveWatchService.state.collectAsState()
     val (value, topicErr) = chatsState
     val all = chatsOf(value)
-    val sorted = all.sortedWith(
+    val filtered = when (statusFilter) {
+        StatusFilter.ALL, StatusFilter.WATCHING -> all
+        StatusFilter.NEED -> all.filter { it.waiting || it.tone == "alert" }
+        StatusFilter.BUSY -> all.filter { it.working }
+    }
+    val sorted = filtered.sortedWith(
         compareByDescending<Chat> { it.waiting }
             .thenByDescending { it.tone == "alert" }
             .thenByDescending { it.working }
@@ -421,6 +519,11 @@ private fun ListScreen(
             newChatInfo.station?.name?.let { if (newChatInfo.autoStation) "自动 · $it" else it },
             newChatInfo.modelName.takeIf { it.isNotEmpty() },
         ).joinToString(" · ")
+    }
+    val projectLabel = when (projectFilter) {
+        null -> "项目：全部"
+        "" -> "项目：未归类"
+        else -> "项目：$projectFilter"
     }
     if (active) {
         LaunchedEffect(workspace) { Core.fire("client.focus", JSONObject().put("visible", true).put("focused", true).put("chat", JSONObject.NULL).put("workspace", workspace)) }
@@ -446,11 +549,63 @@ private fun ListScreen(
                 colors = ChipDefaults.primaryChipColors(backgroundColor = Orange),
             )
         }
+        if (liveWatch.active) {
+            item(key = "live_top_banner") {
+                Chip(
+                    onClick = { LiveWatchService.stop(context) },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("● 盯紧中 · ${LiveWatchService.formatRemaining(liveWatch.remainingSec)}", maxLines = 1, fontSize = 12.sp) },
+                    secondaryLabel = { Text("实时保持连接，点此停止", fontSize = 10.sp) },
+                    colors = ChipDefaults.primaryChipColors(backgroundColor = Color(0xFF244D32)),
+                )
+            }
+        }
         updateBannerItems(updateState, context)
+        // #7: Compact status + project filters
+        item(key = "filter_row_1") {
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
+                for (f in listOf(StatusFilter.ALL, StatusFilter.NEED)) {
+                    val on = statusFilter == f
+                    CompactChip(
+                        onClick = { onStatusFilter(f) },
+                        label = { Text(f.label, maxLines = 1, fontSize = 11.sp) },
+                        colors = if (on) ChipDefaults.primaryChipColors(backgroundColor = Orange) else ChipDefaults.outlinedChipColors(contentColor = Faint),
+                        border = if (on) ChipDefaults.chipBorder() else ChipDefaults.outlinedChipBorder(borderColor = Line),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+        item(key = "filter_row_2") {
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
+                for (f in listOf(StatusFilter.BUSY, StatusFilter.WATCHING)) {
+                    val on = statusFilter == f
+                    CompactChip(
+                        onClick = { onStatusFilter(f) },
+                        label = { Text(f.label, maxLines = 1, fontSize = 11.sp) },
+                        colors = if (on) ChipDefaults.primaryChipColors(backgroundColor = Orange) else ChipDefaults.outlinedChipColors(contentColor = Faint),
+                        border = if (on) ChipDefaults.chipBorder() else ChipDefaults.outlinedChipBorder(borderColor = Line),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+        item(key = "filter_project") {
+            val activeProj = projectFilter != null
+            CompactChip(
+                onClick = onPickProject,
+                label = { Text(projectLabel, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp) },
+                colors = if (activeProj) ChipDefaults.outlinedChipColors(contentColor = Orange) else ChipDefaults.outlinedChipColors(contentColor = Faint),
+                border = ChipDefaults.outlinedChipBorder(borderColor = if (activeProj) Orange else Line),
+            )
+        }
         if (topicErr != null) item { Note(topicErr, Amber) }
         else if (value == null) item { CircularProgressIndicator() }
         (value as? JSONObject)?.optJSONObject("trouble")?.optString("text")?.takeIf { it.isNotEmpty() }?.let { item { Note(it, Amber) } }
-        if (value != null && chats.isEmpty()) item { Note("没有对话") }
+        if (value != null && chats.isEmpty()) {
+            val emptyHint = if (statusFilter != StatusFilter.ALL || projectFilter != null) "当前筛选下没有对话" else "没有对话"
+            item { Note(emptyHint) }
+        }
         for (c in chats) item(key = c.key) { ChatChip(c) { onOpen(c) } }
         if (hasMoreChats) {
             item {
@@ -461,7 +616,15 @@ private fun ListScreen(
                         if (next > all.size && moreInCore > 0L) {
                             scope.launch {
                                 runCatching {
-                                    Core.call("chats.window", JSONObject().put("scope", workspace).put("mine", false).put("rows", next))
+                                    val p = JSONObject().put("scope", workspace).put("mine", false).put("rows", next).apply {
+                                        if (statusFilter == StatusFilter.WATCHING) put("watching", true)
+                                        when (val pf = projectFilter) {
+                                            null -> {}
+                                            "" -> put("unclassified", true)
+                                            else -> put("project", pf)
+                                        }
+                                    }
+                                    Core.call("chats.window", p)
                                 }.onFailure { Log.w("sfwatch", "chats.window: $it") }
                             }
                         }
@@ -471,6 +634,45 @@ private fun ListScreen(
                     border = ChipDefaults.outlinedChipBorder(borderColor = Line),
                 )
             }
+        }
+        item(key = "sec_tools") { Section("工具", Faint) }
+        // #10: Temporary 30-minute real-time foreground keep-alive mode
+        item(key = "live_watch_btn") {
+            if (liveWatch.active) {
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
+                    CompactChip(
+                        onClick = { LiveWatchService.start(context, 30) },
+                        label = { Text("续满 30 分", maxLines = 1, fontSize = 11.sp) },
+                        colors = ChipDefaults.primaryChipColors(backgroundColor = Color(0xFF244D32)),
+                        modifier = Modifier.weight(1f),
+                    )
+                    CompactChip(
+                        onClick = { LiveWatchService.stop(context) },
+                        label = { Text("停止盯紧", maxLines = 1, fontSize = 11.sp) },
+                        colors = ChipDefaults.outlinedChipColors(contentColor = Red),
+                        border = ChipDefaults.outlinedChipBorder(borderColor = Red),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            } else {
+                Chip(
+                    onClick = { LiveWatchService.start(context, 30) },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("盯紧 30 分钟", maxLines = 1) },
+                    secondaryLabel = { Text("后台保活 · 有回复立即震动", fontSize = 10.sp) },
+                    colors = ChipDefaults.secondaryChipColors(),
+                )
+            }
+        }
+        // #8: Stations & long-running background jobs status page
+        item(key = "status_btn") {
+            Chip(
+                onClick = onOpenStatus,
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("机器与任务状态", maxLines = 1) },
+                secondaryLabel = { Text("查看 Station / 后台任务", fontSize = 10.sp) },
+                colors = ChipDefaults.secondaryChipColors(),
+            )
         }
         item(key = "checkUpdate") {
             val checking = updateState is UpdateState.Checking
@@ -617,6 +819,7 @@ private fun ChatScreen(
     onWrite: (Chat) -> Unit,
     onReplyCard: (Chat, Long, String) -> Unit,
     onPickModel: (Chat, String) -> Unit,
+    onOpenHistory: (Chat, String) -> Unit,
     onOpenImage: (String, Attachment) -> Unit,
     onDone: () -> Unit,
 ) {
@@ -790,8 +993,15 @@ private fun ChatScreen(
                 )
             }
         }
-        if (working != null) item(key = "working") { Working(((now - working.second).coerceAtLeast(0)) / 1000, doing) }
-        else if (opened?.pending == true) item { Note("正在创建会话…", Faint) }
+        if (working != null) {
+            item(key = "working") {
+                Working(
+                    seconds = ((now - working.second).coerceAtLeast(0)) / 1000,
+                    doing = doing,
+                    onClick = if (working.first.isNotEmpty()) ({ onOpenHistory(currentChat, working.first) }) else null,
+                )
+            }
+        } else if (opened?.pending == true) item { Note("正在创建会话…", Faint) }
         else if (!opened?.stateText.isNullOrEmpty() && opened?.decisionCard == null) item { Note(opened!!.stateText, Faint) }
         error?.let { item { Note(it, Amber) } }
         busy?.let { item { Note("处理中：$it") } }
@@ -832,6 +1042,16 @@ private fun ChatScreen(
         if (agent != null || opened != null) {
             item { Section("配置与操作", Faint) }
             if (agent != null) {
+                item(key = "act_history") {
+                    Chip(
+                        onClick = { onOpenHistory(currentChat, agent.key) },
+                        enabled = busy == null,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("执行步骤", maxLines = 1) },
+                        secondaryLabel = { Text("按需查看工具调用与思考", fontSize = 11.sp) },
+                        colors = ChipDefaults.secondaryChipColors(),
+                    )
+                }
                 item(key = "act_model") {
                     Chip(
                         onClick = { onPickModel(currentChat, agent.key) },
@@ -843,8 +1063,9 @@ private fun ChatScreen(
                     )
                 }
             }
-            if (opened != null && opened.pinned != null && fallbackKey.isNotEmpty()) {
-                val isPinned = opened.pinned
+            val op = opened
+            if (op != null && op.pinned != null && fallbackKey.isNotEmpty()) {
+                val isPinned = op.pinned
                 item(key = "act_pin") {
                     Chip(
                         onClick = {
@@ -862,11 +1083,11 @@ private fun ChatScreen(
                     )
                 }
             }
-            if (opened != null && (effectiveThread > 0L || fallbackKey.isNotEmpty())) {
-                val isArchived = opened.archived
+            if (op != null && (effectiveThread > 0L || fallbackKey.isNotEmpty())) {
+                val isArchived = op.archived
                 if (confirmArchive) {
                     item(key = "act_archive_warn") {
-                        Note(opened.watchAsk.ifEmpty { "归档会停掉该对话的后台监控，确定归档？" }, Amber)
+                        Note(op.watchAsk.ifEmpty { "归档会停掉该对话的后台监控，确定归档？" }, Amber)
                     }
                     item(key = "act_archive_confirm") {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
@@ -891,13 +1112,13 @@ private fun ChatScreen(
                     item(key = "act_archive") {
                         val sub = when {
                             isArchived -> "当前已归档"
-                            opened.archivable -> "已完结 · 建议归档"
-                            opened.watchText.isNotEmpty() -> opened.watchText
+                            op.archivable -> "已完结 · 建议归档"
+                            op.watchText.isNotEmpty() -> op.watchText
                             else -> ""
                         }
                         Chip(
                             onClick = {
-                                if (!isArchived && opened.watchAsk.isNotEmpty()) {
+                                if (!isArchived && op.watchAsk.isNotEmpty()) {
                                     confirmArchive = true
                                 } else {
                                     doArchive(!isArchived)
@@ -907,12 +1128,12 @@ private fun ChatScreen(
                             modifier = Modifier.fillMaxWidth(),
                             label = { Text(if (isArchived) "取消归档" else "归档对话", maxLines = 1) },
                             secondaryLabel = if (sub.isNotEmpty()) ({ Text(sub, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp) }) else null,
-                            colors = if (!isArchived && opened.archivable) {
+                            colors = if (!isArchived && op.archivable) {
                                 ChipDefaults.outlinedChipColors(contentColor = Amber)
                             } else {
                                 ChipDefaults.secondaryChipColors()
                             },
-                            border = if (!isArchived && opened.archivable) ChipDefaults.outlinedChipBorder(borderColor = Amber) else ChipDefaults.chipBorder(),
+                            border = if (!isArchived && op.archivable) ChipDefaults.outlinedChipBorder(borderColor = Amber) else ChipDefaults.chipBorder(),
                         )
                     }
                 }
@@ -934,9 +1155,14 @@ internal fun Section(label: String, color: Color) {
 
 /** The working agent: how long it has been at it, and its latest step (its card's line marked now). */
 @Composable
-private fun Working(seconds: Long, doing: String?) {
+private fun Working(seconds: Long, doing: String?, onClick: (() -> Unit)? = null) {
     Column(
-        Modifier.fillMaxWidth().padding(horizontal = 4.dp).border(1.dp, Orange, RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp)
+            .border(1.dp, Orange, RoundedCornerShape(12.dp))
+            .let { m -> if (onClick != null) m.clickable(onClick = onClick) else m }
+            .padding(horizontal = 10.dp, vertical = 6.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 2.dp, indicatorColor = Orange)
@@ -944,6 +1170,9 @@ private fun Working(seconds: Long, doing: String?) {
         }
         if (!doing.isNullOrBlank()) {
             Text(doing, color = Faint, fontSize = 11.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+        }
+        if (onClick != null) {
+            Text("点此查看执行步骤 ›", color = Orange, fontSize = 10.sp, modifier = Modifier.padding(top = 2.dp))
         }
     }
 }

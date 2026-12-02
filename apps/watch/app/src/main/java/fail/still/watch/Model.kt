@@ -109,6 +109,8 @@ data class Chat(
     val unread: Boolean,
     val pinned: Boolean,
     val stationName: String = "",
+    /** Project name ("": cross-project/unclassified, non-empty: project name). */
+    val project: String = "",
     /** Non-empty when opening a freshly created chat before its real thread id arrives. */
     val session: String = "",
 ) {
@@ -244,6 +246,7 @@ fun chatsOf(value: Any?): List<Chat> {
             unread = r.optBoolean("unread"),
             pinned = r.optBoolean("pinned"),
             stationName = r.str("stationName"),
+            project = r.str("project"),
         )
     }
 }
@@ -569,6 +572,406 @@ fun runtimeLabel(rt: String): String = when (rt) {
 fun doingOf(value: Any?): String? {
     val v = value as? JSONObject ?: return null
     return v.optJSONArray("latest").objects().lastOrNull { it.optBoolean("now") }?.str("text")?.ifEmpty { null }
+}
+
+// --- v0.6.1: Projects (#7), Lazy History/AgentBrief (#6), Stations & LongJobs (#8) ---
+
+data class ProjectItem(
+    val name: String,
+    val chatCount: Int,
+    val runningCount: Int,
+    val alertCount: Int,
+    val askingCount: Int,
+    val unreadCount: Int,
+)
+
+data class ProjectsData(
+    val items: List<ProjectItem>,
+    val total: Int,
+    val unclassifiedCount: Int,
+)
+
+fun projectsOf(value: Any?): ProjectsData? {
+    val v = value as? JSONObject ?: return null
+    val items = v.optJSONArray("items").objects().mapNotNull { o ->
+        val name = o.str("name")
+        if (name.isEmpty()) return@mapNotNull null
+        ProjectItem(
+            name = name,
+            chatCount = o.optInt("chatCount", 0),
+            runningCount = o.optInt("runningCount", 0),
+            alertCount = o.optInt("alertCount", 0),
+            askingCount = o.optInt("askingCount", 0),
+            unreadCount = o.optInt("unreadCount", 0),
+        )
+    }
+    return ProjectsData(
+        items = items,
+        total = v.optInt("total", 0),
+        unclassifiedCount = v.optInt("unclassifiedCount", 0),
+    )
+}
+
+data class PlanStep(val text: String, val status: String)
+data class AgentTaskItem(val id: String, val kindText: String, val text: String)
+data class AgentLatestLine(val key: String, val text: String, val now: Boolean)
+
+data class AgentBrief(
+    val workLine: String,
+    val cost: String,
+    val tokens: String,
+    val contextText: String,
+    val contextLevel: String,
+    val planText: String,
+    val plan: List<PlanStep>,
+    val tasks: List<AgentTaskItem>,
+    val latest: List<AgentLatestLine>,
+)
+
+fun agentBriefOf(value: Any?): AgentBrief? {
+    val v = value as? JSONObject ?: return null
+    val ctx = v.optJSONObject("context")
+    return AgentBrief(
+        workLine = v.str("workLine"),
+        cost = v.str("cost"),
+        tokens = v.str("tokens"),
+        contextText = ctx?.str("text").orEmpty(),
+        contextLevel = ctx?.str("level").orEmpty(),
+        planText = v.str("planText"),
+        plan = v.optJSONArray("plan").objects().mapNotNull { p ->
+            val t = p.str("text")
+            if (t.isEmpty()) null else PlanStep(t, p.str("status"))
+        },
+        tasks = v.optJSONArray("tasks").objects().mapNotNull { tk ->
+            val t = tk.str("text")
+            if (t.isEmpty()) null else AgentTaskItem(tk.str("id"), tk.str("kindText"), t)
+        },
+        latest = v.optJSONArray("latest").objects().mapNotNull { l ->
+            val t = l.str("text")
+            if (t.isEmpty()) null else AgentLatestLine(l.str("key"), t, l.optBoolean("now"))
+        },
+    )
+}
+
+data class HistoryStepRow(
+    val rowKey: String,
+    val isThought: Boolean,
+    val title: String,
+    val subtitle: String,
+    val call: String,
+    val result: String,
+    val failed: Boolean,
+    val brief: Boolean,
+    val entries: List<Long>,
+)
+
+data class HistoryEntryItem(
+    val key: String,
+    val kind: String, // group | post | mark | text | received
+    val turnTime: String,
+    val title: String,
+    val detail: String,
+    val failed: Boolean,
+    val failures: Int,
+    val pending: Int,
+    val rows: List<HistoryStepRow>,
+)
+
+data class HistoryData(
+    val items: List<HistoryEntryItem>,
+    val live: List<String>,
+    val phaseText: String,
+    val usageLine: String,
+    val edge: String,
+    val loaded: Boolean,
+    val more: Boolean,
+    val older: String,
+    val failed: String,
+)
+
+private fun JSONArray?.longs(): List<Long> = if (this == null) emptyList() else (0 until length()).map { optLong(it) }
+
+fun historyOf(value: Any?): HistoryData? {
+    val v = value as? JSONObject ?: return null
+    val live = v.optJSONArray("live").objects().mapNotNull { it.str("text").takeIf { s -> s.isNotEmpty() } }
+    val phaseText = v.optJSONObject("phase")?.str("text").orEmpty()
+    val usageLine = v.str("usageLine")
+    val items = v.optJSONArray("items").objects().mapNotNull { item ->
+        val itemKey = item.str("key")
+        val turnTime = item.optJSONObject("turn")?.str("time").orEmpty()
+        val body = item.optJSONObject("body") ?: return@mapNotNull null
+        val kind = body.str("kind")
+        val c = body.optJSONObject("content") ?: return@mapNotNull null
+        when (kind) {
+            "group" -> {
+                val summary = c.str("summary").ifEmpty { c.str("title") }
+                val title = c.str("title")
+                val rows = c.optJSONArray("rows").objects().mapIndexedNotNull { idx, r ->
+                    val rk = r.str("kind")
+                    val rc = r.optJSONObject("content") ?: return@mapIndexedNotNull null
+                    if (rk == "thought") {
+                        val first = rc.str("first").ifEmpty { plain(rc.str("text")).lineSequence().firstOrNull().orEmpty() }
+                        if (first.isEmpty()) return@mapIndexedNotNull null
+                        HistoryStepRow(
+                            rowKey = "$itemKey:t:$idx",
+                            isThought = true,
+                            title = first,
+                            subtitle = "",
+                            call = plain(rc.str("text")),
+                            result = "",
+                            failed = false,
+                            brief = rc.optBoolean("brief"),
+                            entries = rc.optJSONArray("entries").longs(),
+                        )
+                    } else {
+                        val name = rc.str("name")
+                        val hint = rc.str("hint")
+                        val meta = rc.str("meta")
+                        val head = listOf(name, hint).filter { it.isNotEmpty() }.joinToString(" · ").ifEmpty { rc.str("said") }
+                        if (head.isEmpty()) return@mapIndexedNotNull null
+                        HistoryStepRow(
+                            rowKey = "$itemKey:s:$idx",
+                            isThought = false,
+                            title = head,
+                            subtitle = meta,
+                            call = rc.str("call"),
+                            result = rc.str("result"),
+                            failed = rc.optBoolean("failed"),
+                            brief = rc.optBoolean("brief"),
+                            entries = rc.optJSONArray("entries").longs(),
+                        )
+                    }
+                }
+                HistoryEntryItem(
+                    key = itemKey,
+                    kind = "group",
+                    turnTime = turnTime,
+                    title = summary.ifEmpty { "执行步骤" },
+                    detail = if (title.isNotEmpty() && title != summary) title else "",
+                    failed = c.optInt("failures", 0) > 0,
+                    failures = c.optInt("failures", 0),
+                    pending = c.optInt("pending", 0),
+                    rows = rows,
+                )
+            }
+            "post" -> {
+                val txt = plain(c.str("text"))
+                val first = txt.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
+                val ends = when (c.str("ends")) {
+                    "done" -> "完成回复"
+                    "human" -> "等待确认"
+                    else -> if (c.optBoolean("unsent")) "暂扣回复" else "发送消息"
+                }
+                HistoryEntryItem(
+                    key = itemKey,
+                    kind = "post",
+                    turnTime = turnTime,
+                    title = ends,
+                    detail = first.ifEmpty { txt },
+                    failed = c.optBoolean("failed"),
+                    failures = if (c.optBoolean("failed")) 1 else 0,
+                    pending = 0,
+                    rows = emptyList(),
+                )
+            }
+            "mark" -> {
+                val txt = c.str("text")
+                val waitWhat = c.optJSONObject("wait")?.str("what").orEmpty()
+                HistoryEntryItem(
+                    key = itemKey,
+                    kind = "mark",
+                    turnTime = turnTime,
+                    title = txt.ifEmpty { "状态标记" },
+                    detail = waitWhat,
+                    failed = false,
+                    failures = 0,
+                    pending = 0,
+                    rows = emptyList(),
+                )
+            }
+            "text" -> {
+                val line = c.str("line").ifEmpty { plain(c.str("text")).lineSequence().firstOrNull().orEmpty() }
+                if (line.isEmpty()) return@mapNotNull null
+                HistoryEntryItem(
+                    key = itemKey,
+                    kind = "text",
+                    turnTime = turnTime,
+                    title = if (c.optBoolean("subagent")) "子代理输出" else "思考/说明",
+                    detail = plain(c.str("text")),
+                    failed = false,
+                    failures = 0,
+                    pending = 0,
+                    rows = emptyList(),
+                )
+            }
+            "received" -> {
+                val msgs = c.optJSONArray("messages").objects()
+                val tasks = c.optJSONArray("tasks").objects()
+                val firstMsg = msgs.firstOrNull()?.let { m ->
+                    val who = m.optJSONObject("from")?.str("name").orEmpty()
+                    val bodyTxt = plain(m.str("text")).lineSequence().firstOrNull().orEmpty()
+                    if (who.isNotEmpty() && bodyTxt.isNotEmpty()) "$who: $bodyTxt" else bodyTxt.ifEmpty { who }
+                }.orEmpty()
+                val firstTask = tasks.firstOrNull()?.str("text").orEmpty()
+                val note = c.str("note")
+                val detail = listOf(firstTask, firstMsg, note).firstOrNull { it.isNotEmpty() }.orEmpty()
+                if (detail.isEmpty()) return@mapNotNull null
+                HistoryEntryItem(
+                    key = itemKey,
+                    kind = "received",
+                    turnTime = turnTime,
+                    title = if (tasks.isNotEmpty() && msgs.isEmpty()) "后台回调" else "收到消息",
+                    detail = detail,
+                    failed = tasks.any { it.optBoolean("failed") },
+                    failures = 0,
+                    pending = 0,
+                    rows = emptyList(),
+                )
+            }
+            else -> null
+        }
+    }
+    return HistoryData(
+        items = items,
+        live = live,
+        phaseText = phaseText,
+        usageLine = usageLine,
+        edge = v.str("edge"),
+        loaded = v.optBoolean("loaded"),
+        more = v.optBoolean("more"),
+        older = v.str("older"),
+        failed = v.str("failed"),
+    )
+}
+
+data class StationMeter(
+    val shortLabel: String,
+    val remaining: String,
+    val level: String,
+)
+
+data class StationStatusRow(
+    val station: String,
+    val name: String,
+    val online: Boolean,
+    val reconnecting: Boolean,
+    val stateText: String,
+    val summary: String,
+    val wayPath: String,
+    val version: String,
+    val runningAgents: Int,
+    val totalSessions: Int,
+    val meters: List<StationMeter>,
+    val problems: List<String>,
+)
+
+fun stationsOf(value: Any?): List<StationStatusRow> {
+    val arr = value as? JSONArray ?: return emptyList()
+    return arr.objects().mapNotNull { o ->
+        val station = o.str("station")
+        val name = o.str("name").ifEmpty { o.str("id") }
+        if (station.isEmpty() && name.isEmpty()) return@mapNotNull null
+        val counts = o.optJSONObject("overview")?.optJSONObject("counts")
+        val meters = o.optJSONObject("host")?.optJSONArray("meters").objects().mapNotNull { m ->
+            val rem = m.str("remaining").ifEmpty { m.str("value") }
+            val lbl = m.str("short").ifEmpty { m.str("label") }
+            if (rem.isEmpty() && lbl.isEmpty()) null else StationMeter(lbl, rem, m.str("level"))
+        }
+        val problems = o.optJSONArray("problems").objects().mapNotNull { p ->
+            p.str("text").takeIf { it.isNotEmpty() }
+        }
+        StationStatusRow(
+            station = station,
+            name = name,
+            online = o.optBoolean("online"),
+            reconnecting = o.optBoolean("reconnecting"),
+            stateText = o.str("stateText"),
+            summary = o.str("summary"),
+            wayPath = o.optJSONObject("way")?.str("path").orEmpty(),
+            version = o.str("version"),
+            runningAgents = counts?.optInt("running", 0) ?: 0,
+            totalSessions = counts?.optInt("sessions", 0) ?: 0,
+            meters = meters,
+            problems = problems,
+        )
+    }
+}
+
+data class JobStopAction(
+    val call: String,
+    val word: String,
+    val screen: String,
+    val terminal: String,
+    val view: String,
+)
+
+data class LongJobItem(
+    val id: String,
+    val station: String,
+    val stationName: String,
+    val name: String,
+    val state: String,
+    val tone: String,
+    val service: Boolean,
+    val age: String,
+    val whereText: String,
+    val word: String,
+    val stop: JobStopAction?,
+)
+
+data class LongJobGroup(
+    val key: String,
+    val head: String,
+    val jobs: List<LongJobItem>,
+)
+
+data class LongJobsData(
+    val groups: List<LongJobGroup>,
+    val otherGroups: List<LongJobGroup>,
+    val otherCount: Int,
+)
+
+private fun parseJobGroupArray(arr: JSONArray?): List<LongJobGroup> = arr.objects().mapNotNull { g ->
+    val head = g.str("head")
+    val jobs = g.optJSONArray("jobs").objects().mapNotNull { j ->
+        val id = j.str("id")
+        val name = j.str("name").ifEmpty { id }
+        if (name.isEmpty()) return@mapNotNull null
+        val stopObj = j.optJSONObject("stop")
+        val stop = stopObj?.let { s ->
+            val call = s.str("call")
+            if (call.isEmpty()) null else JobStopAction(
+                call = call,
+                word = s.str("word").ifEmpty { "停止" },
+                screen = s.str("screen"),
+                terminal = s.str("terminal"),
+                view = s.str("view"),
+            )
+        }
+        LongJobItem(
+            id = id,
+            station = j.str("station"),
+            stationName = j.str("stationName"),
+            name = name,
+            state = j.str("state"),
+            tone = j.str("tone"),
+            service = j.optBoolean("service"),
+            age = j.str("age"),
+            whereText = j.str("whereText"),
+            word = j.str("word"),
+            stop = stop,
+        )
+    }
+    if (jobs.isEmpty()) null else LongJobGroup(g.str("key"), head, jobs)
+}
+
+fun longJobsOf(value: Any?): LongJobsData? {
+    val v = value as? JSONObject ?: return null
+    return LongJobsData(
+        groups = parseJobGroupArray(v.optJSONArray("groups")),
+        otherGroups = parseJobGroupArray(v.optJSONArray("otherGroups")),
+        otherCount = v.optInt("otherCount", 0),
+    )
 }
 
 private val CODE_FENCE = Regex("(?m)^```([a-zA-Z0-9_+#.-]*)[^\\n]*\\n([\\s\\S]*?)(?:\\n```[ \\t]*$|\\z)")
