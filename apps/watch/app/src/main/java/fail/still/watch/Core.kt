@@ -16,6 +16,8 @@ import java.util.concurrent.atomic.AtomicLong
 
 class CoreError(val code: String, message: String) : IOException(message)
 
+class CallResult(val ok: Any?, val bytes: ByteArray?)
+
 /**
  * The still.fail client core on the watch (client/core-ts, docs/client-core.md), its watch profile (core.ts Profile):
  * the engine under cpp/watch_core.c, one client, the protocol's messages (client/core-ts/src/protocol.ts): calls answered
@@ -24,7 +26,7 @@ class CoreError(val code: String, message: String) : IOException(message)
 object Core {
     private const val TAG = "sfwatch"
     private val next = AtomicLong(1)
-    private val calls = ConcurrentHashMap<Long, CompletableDeferred<Any?>>()
+    private val calls = ConcurrentHashMap<Long, CompletableDeferred<CallResult>>()
     private val topics = ConcurrentHashMap<Long, Topic>()
     private val authLock = Any()
     private var authConn = 0L
@@ -132,10 +134,13 @@ object Core {
     }
 
     /** A call, answered once: its `ok`, or a CoreError. */
-    suspend fun call(name: String, params: JSONObject = JSONObject()): Any? {
+    suspend fun call(name: String, params: JSONObject = JSONObject()): Any? = callBytes(name, params).ok
+
+    /** A call that may return binary bytes beside its JSON `ok` (e.g. `station.file`). */
+    suspend fun callBytes(name: String, params: JSONObject = JSONObject()): CallResult {
         if (needsAuth(name) && !authReady.isCompleted) authReady.await()
         val id = next.getAndIncrement()
-        val answer = CompletableDeferred<Any?>()
+        val answer = CompletableDeferred<CallResult>()
         calls[id] = answer
         val msg = JSONObject().put("id", id).put("call", name).put("params", params)
         callAuth(name, params)?.let { msg.put("auth", it) }
@@ -162,7 +167,7 @@ object Core {
 
     /** What the core says, on its thread (watch_core.c). */
     @JvmStatic
-    fun said(json: ByteArray) {
+    fun said(json: ByteArray, bytes: ByteArray?) {
         val m = try {
             JSONObject(String(json, Charsets.UTF_8))
         } catch (e: Exception) {
@@ -178,13 +183,14 @@ object Core {
             m.optJSONObject("auth")?.let { takeAuth(it) }
             return
         }
+        if (m.has("progress")) return
         calls.remove(id)?.let { a ->
             val error = m.optJSONObject("error")
             if (error != null) {
                 Log.w(TAG, "call $id: $error")
                 a.completeExceptionally(CoreError(error.optString("code"), error.optString("message", error.toString())))
             }
-            else a.complete(m.opt("ok"))
+            else a.complete(CallResult(m.opt("ok"), bytes))
             return
         }
         val t = topics[id] ?: return

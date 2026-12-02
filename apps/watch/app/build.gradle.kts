@@ -15,8 +15,8 @@ android {
         // the core's engine is built for (scripts/native.sh).
         minSdk = 29
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.5.3"
+        versionCode = 9
+        versionName = "0.5.4"
         // the ABIs scripts/native.sh built the engine for: armeabi-v7a (OPPO's watches), -Pabis=x86_64 for an emulator
         val abis = (project.findProperty("abis") as String?)?.split(",") ?: listOf("armeabi-v7a")
         ndk { abiFilters += abis }

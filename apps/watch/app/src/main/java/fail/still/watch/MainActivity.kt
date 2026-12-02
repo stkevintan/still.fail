@@ -16,13 +16,18 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,16 +46,24 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.wear.compose.foundation.rememberSwipeToDismissBoxState
@@ -236,22 +249,37 @@ private fun Signed(sub: String) {
                 }
             }
             is Screen.Open -> key(s.chat.key) {
-                BackHandler { screen = Screen.List }
-                SwipeToDismissBox(
-                    state = rememberSwipeToDismissBoxState(),
-                    backgroundKey = "list:$workspaceId",
-                    contentKey = "open:${s.chat.key}",
-                    onDismissed = { screen = Screen.List },
-                ) { isBackground ->
-                    if (isBackground) renderList(false)
-                    else ChatScreen(
-                        chat = s.chat,
-                        onWrite = { updated -> screen = Screen.Write(updated) },
-                        onPickModel = { updated, agentKey ->
-                            screen = Screen.PickModel(updated.station, "session:$agentKey", "调整模型", Screen.Open(updated))
-                        },
-                        onDone = { screen = Screen.List },
-                    )
+                var viewingImage by remember { mutableStateOf<Pair<String, Attachment>?>(null) }
+                BackHandler {
+                    if (viewingImage != null) viewingImage = null else screen = Screen.List
+                }
+                Box(Modifier.fillMaxSize()) {
+                    SwipeToDismissBox(
+                        state = rememberSwipeToDismissBoxState(),
+                        backgroundKey = "list:$workspaceId",
+                        contentKey = "open:${s.chat.key}",
+                        hasBackground = viewingImage == null,
+                        onDismissed = { screen = Screen.List },
+                    ) { isBackground ->
+                        if (isBackground) renderList(false)
+                        else ChatScreen(
+                            chat = s.chat,
+                            onWrite = { updated -> screen = Screen.Write(updated) },
+                            onPickModel = { updated, agentKey ->
+                                screen = Screen.PickModel(updated.station, "session:$agentKey", "调整模型", Screen.Open(updated))
+                            },
+                            onOpenImage = { sessionKey, att -> viewingImage = sessionKey to att },
+                            onDone = { screen = Screen.List },
+                        )
+                    }
+                    viewingImage?.let { (sessionKey, att) ->
+                        ImageViewerOverlay(
+                            station = s.chat.station,
+                            sessionKey = sessionKey,
+                            attachment = att,
+                            onClose = { viewingImage = null },
+                        )
+                    }
                 }
             }
             is Screen.Write -> key("write:${s.chat.key}") {
@@ -477,6 +505,7 @@ private fun ChatScreen(
     chat: Chat,
     onWrite: (Chat) -> Unit,
     onPickModel: (Chat, String) -> Unit,
+    onOpenImage: (String, Attachment) -> Unit,
     onDone: () -> Unit,
 ) {
     val chatTopic = remember(chat.station, chat.thread, chat.session) {
@@ -589,7 +618,15 @@ private fun ChatScreen(
         if (olderErrorText != null) item(key = "olderErr") { Note(olderErrorText, Amber) }
         if (chatErr != null) item { Note(chatErr, Amber) }
         else if (opened == null) item { CircularProgressIndicator() }
-        for (e in opened?.messages.orEmpty()) item(key = "e${e.seq}") { EntryBubble(e) }
+        val fallbackKey = agent?.key.orEmpty().ifEmpty { chat.session }
+        for (e in opened?.messages.orEmpty()) item(key = "e${e.seq}") {
+            EntryBubble(
+                e = e,
+                station = chat.station,
+                fallbackSessionKey = fallbackKey,
+                onOpenImage = onOpenImage,
+            )
+        }
         if (opened?.newer == true && effectiveThread > 0L) {
             item(key = "latest") {
                 CompactChip(
@@ -698,7 +735,12 @@ private fun Working(seconds: Long, doing: String?) {
 }
 
 @Composable
-private fun EntryBubble(e: Entry) {
+private fun EntryBubble(
+    e: Entry,
+    station: String,
+    fallbackSessionKey: String,
+    onOpenImage: (String, Attachment) -> Unit,
+) {
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 4.dp).background(if (e.agent) Bubble else Mine, RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
     ) {
@@ -709,7 +751,321 @@ private fun EntryBubble(e: Entry) {
             fontWeight = FontWeight.Medium,
             maxLines = 1,
         )
-        Text(e.text.take(800), fontSize = 13.sp, color = Color.White)
+        if (e.text.isNotBlank()) {
+            Text(e.text.take(800), fontSize = 13.sp, color = Color.White)
+        }
+        for (att in e.attachments) {
+            val sessionKey = att.owner.ifEmpty { fallbackSessionKey }
+            if (att.isImage && sessionKey.isNotEmpty() && !e.sending) {
+                LazyImageAttachment(
+                    station = station,
+                    sessionKey = sessionKey,
+                    attachment = att,
+                    onOpen = { onOpenImage(sessionKey, att) },
+                )
+            } else {
+                val meta = formatBytes(att.size)
+                val label = if (meta.isNotEmpty()) "📎 ${att.name} ($meta)" else "📎 ${att.name}"
+                Text(
+                    label,
+                    fontSize = 11.sp,
+                    color = Faint,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .fillMaxWidth()
+                        .background(Color(0xFF141517), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 7.dp, vertical = 4.dp),
+                )
+            }
+        }
+    }
+}
+
+/** Image attachment: shows a lightweight placeholder until tapped, then loads a downsampled thumbnail on demand. */
+@Composable
+private fun LazyImageAttachment(
+    station: String,
+    sessionKey: String,
+    attachment: Attachment,
+    onOpen: () -> Unit,
+) {
+    val cacheKey = "$station|$sessionKey|${attachment.storedName}"
+    var bitmap by remember(cacheKey) { mutableStateOf(Images.peek(station, sessionKey, attachment.storedName, full = false)) }
+    var loading by remember(cacheKey) { mutableStateOf(false) }
+    var error by remember(cacheKey) { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    fun fetch() {
+        if (loading) return
+        loading = true
+        error = null
+        scope.launch {
+            try {
+                bitmap = Images.load(station, sessionKey, attachment.storedName, full = false)
+            } catch (e: Exception) {
+                error = e.message ?: "加载失败"
+            }
+            loading = false
+        }
+    }
+
+    val loaded = bitmap
+    if (loaded != null) {
+        val ratio = remember(loaded) {
+            (loaded.width.toFloat() / loaded.height.coerceAtLeast(1).toFloat()).coerceIn(0.65f, 2.2f)
+        }
+        Column(Modifier.padding(top = 6.dp).fillMaxWidth()) {
+            Image(
+                bitmap = loaded,
+                contentDescription = attachment.name,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp, max = 148.dp)
+                    .aspectRatio(ratio, matchHeightConstraintsFirst = false)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color.Black)
+                    .clickable(onClick = onOpen),
+            )
+            Text(
+                "${attachment.name} · 点击放大",
+                fontSize = 10.sp,
+                color = Faint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+    } else {
+        val dimText = if (attachment.width > 0 && attachment.height > 0) "${attachment.width}×${attachment.height}" else ""
+        val sizeText = formatBytes(attachment.size)
+        val meta = listOf(dimText, sizeText).filter { it.isNotEmpty() }.joinToString(" · ")
+        Column(
+            modifier = Modifier
+                .padding(top = 5.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0xFF141517))
+                .border(1.dp, if (error != null) Amber else Line, RoundedCornerShape(8.dp))
+                .clickable(enabled = !loading, onClick = { fetch() })
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+        ) {
+            Text(
+                "🖼 ${attachment.name}",
+                fontSize = 11.sp,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (loading) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 3.dp)) {
+                    CircularProgressIndicator(modifier = Modifier.size(10.dp), strokeWidth = 1.5.dp, indicatorColor = Orange)
+                    Text("加载图片中…", fontSize = 10.sp, color = Orange, modifier = Modifier.padding(start = 5.dp))
+                }
+            } else if (error != null) {
+                Text("加载失败（点击重试）· $error", fontSize = 10.sp, color = Amber, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+            } else {
+                Text(
+                    if (meta.isNotEmpty()) "点击加载图片 · $meta" else "点击加载图片",
+                    fontSize = 10.sp,
+                    color = Orange,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+        }
+    }
+}
+
+/** Full-screen image preview overlay: double-tap to zoom, drag to pan when zoomed, right-swipe to close at 1x. */
+@Composable
+private fun ImageViewerOverlay(
+    station: String,
+    sessionKey: String,
+    attachment: Attachment,
+    onClose: () -> Unit,
+) {
+    val cacheKey = "$station|$sessionKey|${attachment.storedName}"
+    var useFull by remember(cacheKey) { mutableStateOf(false) }
+    var isFullLoaded by remember(cacheKey) { mutableStateOf(Images.peek(station, sessionKey, attachment.storedName, full = true) != null) }
+    var bitmap by remember(cacheKey) {
+        mutableStateOf<ImageBitmap?>(
+            Images.peek(station, sessionKey, attachment.storedName, full = true)
+                ?: Images.peek(station, sessionKey, attachment.storedName, full = false),
+        )
+    }
+    var loading by remember(cacheKey) { mutableStateOf(bitmap == null) }
+    var error by remember(cacheKey) { mutableStateOf<String?>(null) }
+    var scale by remember(cacheKey) { mutableStateOf(1f) }
+    var offset by remember(cacheKey) { mutableStateOf(Offset.Zero) }
+    var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    var showControls by remember(cacheKey) { mutableStateOf(true) }
+
+    LaunchedEffect(cacheKey, useFull) {
+        if (useFull && !isFullLoaded) {
+            loading = true
+            error = null
+            try {
+                bitmap = Images.load(station, sessionKey, attachment.storedName, full = true)
+                isFullLoaded = true
+            } catch (e: Exception) {
+                error = e.message ?: "加载原图失败"
+                useFull = false
+            }
+            loading = false
+        } else if (bitmap == null) {
+            loading = true
+            error = null
+            try {
+                bitmap = Images.load(station, sessionKey, attachment.storedName, full = false)
+            } catch (e: Exception) {
+                error = e.message ?: "加载失败"
+            }
+            loading = false
+        }
+    }
+
+    SwipeToDismissBox(
+        state = rememberSwipeToDismissBoxState(),
+        backgroundKey = "imgBg:$cacheKey",
+        contentKey = "imgFg:$cacheKey",
+        hasBackground = scale <= 1.05f,
+        onDismissed = onClose,
+    ) { isBackground ->
+        if (isBackground) {
+            Box(Modifier.fillMaxSize().background(Color.Transparent))
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .onSizeChanged { boxSize = it }
+                    .pointerInput(cacheKey) {
+                        detectTapGestures(
+                            onTap = { showControls = !showControls },
+                            onDoubleTap = {
+                                if (scale > 1.05f) {
+                                    scale = 1f
+                                    offset = Offset.Zero
+                                } else {
+                                    scale = 2.4f
+                                    offset = Offset.Zero
+                                }
+                            },
+                        )
+                    }
+                    .then(
+                        if (scale > 1.05f) {
+                            Modifier.pointerInput(scale, boxSize) {
+                                detectDragGestures { change, dragAmount ->
+                                    change.consume()
+                                    val maxX = boxSize.width * (scale - 1f) / 2f
+                                    val maxY = boxSize.height * (scale - 1f) / 2f
+                                    offset = Offset(
+                                        x = (offset.x + dragAmount.x).coerceIn(-maxX, maxX),
+                                        y = (offset.y + dragAmount.y).coerceIn(-maxY, maxY),
+                                    )
+                                }
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                val bmp = bitmap
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp,
+                        contentDescription = attachment.name,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer(
+                                scaleX = scale,
+                                scaleY = scale,
+                                translationX = offset.x,
+                                translationY = offset.y,
+                            ),
+                    )
+                }
+                if (loading) {
+                    Box(
+                        modifier = Modifier.background(Color(0xAA000000), RoundedCornerShape(16.dp)).padding(10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(22.dp), indicatorColor = Orange)
+                    }
+                }
+                if (error != null && bmp == null && !loading) {
+                    Note(error!!, Amber)
+                }
+                if (showControls) {
+                    Text(
+                        attachment.name,
+                        fontSize = 11.sp,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 14.dp, start = 28.dp, end = 28.dp)
+                            .background(Color(0xAA181818), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
+                    ) {
+                        if (error != null && bmp != null) {
+                            Text(error!!, fontSize = 10.sp, color = Amber, maxLines = 1, modifier = Modifier.padding(bottom = 3.dp))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (scale > 1.05f) {
+                                Text(
+                                    "1x",
+                                    fontSize = 11.sp,
+                                    color = Color.White,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color(0xCC282828))
+                                        .clickable {
+                                            scale = 1f
+                                            offset = Offset.Zero
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            } else if (!isFullLoaded && !loading) {
+                                Text(
+                                    "原图",
+                                    fontSize = 11.sp,
+                                    color = Orange,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color(0xCC282828))
+                                        .clickable { useFull = true }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                            Text(
+                                "返回",
+                                fontSize = 11.sp,
+                                color = Color.White,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xCC282828))
+                                    .clickable(onClick = onClose)
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -28,7 +28,24 @@ data class Chat(
     val working: Boolean get() = tone == "busy"
 }
 
-data class Entry(val seq: Long, val author: String, val agent: Boolean, val text: String, val sending: Boolean = false)
+data class Attachment(
+    val name: String,
+    val storedName: String,
+    val size: Long,
+    val width: Int,
+    val height: Int,
+    val owner: String,
+    val isImage: Boolean,
+)
+
+data class Entry(
+    val seq: Long,
+    val author: String,
+    val agent: Boolean,
+    val text: String,
+    val attachments: List<Attachment> = emptyList(),
+    val sending: Boolean = false,
+)
 
 data class AgentInfo(val key: String, val model: String, val runtime: String, val effort: String)
 
@@ -132,6 +149,33 @@ fun chatsOf(value: Any?): List<Chat> {
     }
 }
 
+private val IMAGE_EXT = setOf("png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "heic", "heif", "avif", "svg")
+
+private fun JSONArray?.attachments(): List<Attachment> = objects().mapNotNull { a ->
+    val path = a.str("path")
+    val fromPath = path.substringAfterLast('/').substringAfterLast('\\')
+    val name = a.str("name").ifEmpty { fromPath }
+    val storedName = fromPath.ifEmpty { name }
+    if (name.isEmpty() && storedName.isEmpty()) return@mapNotNull null
+    val ext = (name.ifEmpty { storedName }).substringAfterLast('.', "").lowercase()
+    Attachment(
+        name = name.ifEmpty { storedName },
+        storedName = storedName,
+        size = a.optLong("size", 0L),
+        width = a.optInt("width", 0),
+        height = a.optInt("height", 0),
+        owner = a.str("owner"),
+        isImage = ext in IMAGE_EXT,
+    )
+}
+
+fun formatBytes(bytes: Long): String = when {
+    bytes <= 0L -> ""
+    bytes < 1024L -> "${bytes}B"
+    bytes < 1024L * 1024L -> "${(bytes + 512L) / 1024L}KB"
+    else -> "%.1fMB".format(bytes / (1024.0 * 1024.0))
+}
+
 /** The `chat` topic's value (ChatView). */
 fun openedOf(value: Any?): Opened? {
     val v = value as? JSONObject ?: return null
@@ -146,11 +190,15 @@ fun openedOf(value: Any?): Opened? {
             m.str("text")
         }
         val cleaned = plain(text)
-        if (cleaned.isBlank()) null else Entry(m.optLong("seq"), name, agent, cleaned)
+        val atts = m.optJSONArray("attachments").attachments()
+        if (cleaned.isBlank() && atts.isEmpty()) null else Entry(m.optLong("seq"), name, agent, cleaned, atts)
     }.toMutableList()
     for ((idx, o) in v.optJSONArray("outbox").objects().withIndex()) {
         val cleaned = plain(o.str("text"))
-        if (cleaned.isNotBlank()) messages.add(Entry(-(idx + 1L), "我", false, cleaned, sending = true))
+        val atts = o.optJSONArray("attachments").attachments()
+        if (cleaned.isNotBlank() || atts.isNotEmpty()) {
+            messages.add(Entry(-(idx + 1L), "我", false, cleaned, atts, sending = true))
+        }
     }
     val decision = v.optJSONObject("decision")?.takeIf { !it.optBoolean("dismissed") }
     val options = decision?.optJSONArray("options").objects().map { Option(it.str("label"), it.str("detail"), it.optBoolean("recommended")) }
@@ -290,6 +338,10 @@ fun doingOf(value: Any?): String? {
 /** Markdown made readable on a small face: marks taken off, links as their words. */
 fun plain(md: String): String = md
     .replace(Regex("```[a-zA-Z0-9]*\\n?"), "")
+    .replace(Regex("!\\[([^\\]]*)]\\([^)]+\\)")) { m ->
+        val alt = m.groupValues[1].trim()
+        if (alt.isEmpty()) "" else "[图片: $alt]"
+    }
     .replace(Regex("\\[([^\\]]+)]\\([^)]+\\)"), "$1")
     .replace(Regex("[*`]{1,3}"), "")
     .replace(Regex("(?<!\\w)_{1,3}|_{1,3}(?!\\w)"), "")

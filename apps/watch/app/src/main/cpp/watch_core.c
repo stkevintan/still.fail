@@ -39,21 +39,29 @@ static void on_thread(void *ctx) {
   env_here();
 }
 
-/// What the core says: its JSON to Core.said (bytes beside it are for files and screens, which the watch asks for none of).
+/// What the core says: its JSON and optional binary bytes (e.g. `station.file` images) handed to Core.said.
 static void on_say(void *ctx, const char *json, size_t len, const uint8_t *bytes, size_t blen) {
   (void)ctx;
-  (void)bytes;
-  (void)blen;
   JNIEnv *env = env_here();
   if (env == NULL) return;
   jbyteArray array = (*env)->NewByteArray(env, (jsize)len);
   if (array == NULL) return;
   (*env)->SetByteArrayRegion(env, array, 0, (jsize)len, (const jbyte *)json);
-  (*env)->CallStaticVoidMethod(env, core_class, said_method, array);
+  jbyteArray bin = NULL;
+  if (bytes != NULL && blen > 0) {
+    bin = (*env)->NewByteArray(env, (jsize)blen);
+    if (bin != NULL) {
+      (*env)->SetByteArrayRegion(env, bin, 0, (jsize)blen, (const jbyte *)bytes);
+    } else if ((*env)->ExceptionCheck(env)) {
+      (*env)->ExceptionClear(env);
+    }
+  }
+  (*env)->CallStaticVoidMethod(env, core_class, said_method, array, bin);
   if ((*env)->ExceptionCheck(env)) {
     (*env)->ExceptionDescribe(env);
     (*env)->ExceptionClear(env);
   }
+  if (bin != NULL) (*env)->DeleteLocalRef(env, bin);
   (*env)->DeleteLocalRef(env, array);
 }
 
@@ -84,7 +92,7 @@ JNIEXPORT jboolean JNICALL Java_fail_still_watch_Core_start(JNIEnv *env, jclass 
     return JNI_TRUE;
   }
   core_class = (*env)->NewGlobalRef(env, cls);
-  said_method = (*env)->GetStaticMethodID(env, cls, "said", "([B)V");
+  said_method = (*env)->GetStaticMethodID(env, cls, "said", "([B[B)V");
   jsize size = (*env)->GetArrayLength(env, script);
   jbyte *code = (*env)->GetByteArrayElements(env, script, NULL);
   const char *data_dir = (*env)->GetStringUTFChars(env, dir, NULL);
