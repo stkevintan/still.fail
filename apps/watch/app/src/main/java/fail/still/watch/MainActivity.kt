@@ -14,6 +14,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -34,6 +35,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -57,6 +59,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -609,24 +612,16 @@ private fun ListScreen(
             performArchive(target, archived = !target.archived)
         }
     }
-    val newSummary = remember(newChatInfo) {
-        if (newChatInfo == null) ""
-        else listOfNotNull(
-            newChatInfo.station?.name?.let { if (newChatInfo.autoStation) "自动 · $it" else it },
-            newChatInfo.modelName.takeIf { it.isNotEmpty() },
-        ).joinToString(" · ")
-    }
     val hasFilter = statusFilter != StatusFilter.ALL || projectFilter != null
-    val filterSummary = remember(statusFilter, projectFilter) {
-        val parts = buildList {
+    val activeFilterLabel = remember(statusFilter, projectFilter) {
+        buildList {
             if (statusFilter != StatusFilter.ALL) add(statusFilter.label)
             when (projectFilter) {
                 null -> {}
                 "" -> add("未归类")
                 else -> add(projectFilter)
             }
-        }
-        if (parts.isEmpty()) "筛选 ›" else "筛选：${parts.joinToString(" · ")} ›"
+        }.joinToString(" · ")
     }
     if (active) {
         LaunchedEffect(workspace) { Core.fire("client.focus", JSONObject().put("visible", true).put("focused", true).put("chat", JSONObject.NULL).put("workspace", workspace)) }
@@ -652,14 +647,94 @@ private fun ListScreen(
                 ListHeader { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             }
         }
-        item(key = "newChatBtn") {
-            Chip(
-                onClick = onNewChat,
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("新建对话", maxLines = 1) },
-                secondaryLabel = if (newSummary.isNotEmpty()) ({ Text(newSummary, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp) }) else null,
-                colors = ChipDefaults.primaryChipColors(backgroundColor = Orange),
-            )
+        item(key = "new_and_filter_row") {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Orange)
+                        .clickable(onClick = onNewChat),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "＋ 新建对话",
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(if (hasFilter) Color(0x2AE06B2E) else Color(0xFF1C1E23))
+                        .border(1.dp, if (hasFilter) Orange else Color(0xFF30343D), CircleShape)
+                        .clickable(onClick = onOpenFilter),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Canvas(modifier = Modifier.size(16.dp)) {
+                        val stroke = 2.dp.toPx()
+                        val tint = if (hasFilter) Color(0xFFF48A52) else Color(0xFFD1D5DB)
+                        val w = size.width
+                        val h = size.height
+                        drawLine(tint, Offset(w * 0.12f, h * 0.22f), Offset(w * 0.88f, h * 0.22f), stroke, StrokeCap.Round)
+                        drawLine(tint, Offset(w * 0.25f, h * 0.50f), Offset(w * 0.75f, h * 0.50f), stroke, StrokeCap.Round)
+                        drawLine(tint, Offset(w * 0.38f, h * 0.78f), Offset(w * 0.62f, h * 0.78f), stroke, StrokeCap.Round)
+                    }
+                    if (hasFilter) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 6.dp, end = 6.dp)
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(Orange),
+                        )
+                    }
+                }
+            }
+        }
+        if (hasFilter) {
+            item(key = "active_filter_bar") {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color(0x24E06B2E))
+                        .border(1.dp, Color(0x80E06B2E), RoundedCornerShape(999.dp))
+                        .padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        activeFilterLabel,
+                        color = Color(0xFFF6A478),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .clickable(onClick = onOpenFilter)
+                            .padding(vertical = 2.dp),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onResetFilter),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("×", color = Color(0xFFF48A52), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
         }
         if (liveWatch.active) {
             item(key = "live_top_banner") {
@@ -674,19 +749,6 @@ private fun ListScreen(
         }
         if (updateState is UpdateState.Ready || updateState is UpdateState.Available || updateState is UpdateState.NeedPermission) {
             updateBannerItems(updateState, context, keyPrefix = "top_")
-        }
-        // #7: Low-presence secondary menu trigger for status & project filters
-        item(key = "filter_menu_trigger") {
-            CompactChip(
-                onClick = onOpenFilter,
-                label = { Text(filterSummary, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp) },
-                colors = if (hasFilter) {
-                    ChipDefaults.outlinedChipColors(contentColor = Orange)
-                } else {
-                    ChipDefaults.childChipColors(contentColor = Faint)
-                },
-                border = if (hasFilter) ChipDefaults.outlinedChipBorder(borderColor = Orange) else ChipDefaults.chipBorder(),
-            )
         }
         if (topicErr != null) item { Note(topicErr, Amber) }
         else if (value == null) item { CircularProgressIndicator() }

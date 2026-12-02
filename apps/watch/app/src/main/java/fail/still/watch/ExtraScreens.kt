@@ -5,10 +5,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -17,7 +21,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -68,39 +74,51 @@ internal fun FilterMenuScreen(
         }
         item(key = "sec_status") { Section("按状态", Faint) }
         item(key = "status_row_1") {
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
-                for (f in listOf(StatusFilter.ALL, StatusFilter.NEED)) {
-                    val on = statusFilter == f
-                    CompactChip(
-                        onClick = { onSelectStatus(f) },
-                        label = { Text(f.label, maxLines = 1, fontSize = 11.sp) },
-                        colors = if (on) ChipDefaults.primaryChipColors(backgroundColor = Orange) else ChipDefaults.secondaryChipColors(),
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+                StatusFilterTile(
+                    label = StatusFilter.ALL.label,
+                    selected = statusFilter == StatusFilter.ALL,
+                    dotColor = null,
+                    onClick = { onSelectStatus(StatusFilter.ALL) },
+                    modifier = Modifier.weight(1f),
+                )
+                StatusFilterTile(
+                    label = StatusFilter.NEED.label,
+                    selected = statusFilter == StatusFilter.NEED,
+                    dotColor = Amber,
+                    onClick = { onSelectStatus(StatusFilter.NEED) },
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
         item(key = "status_row_2") {
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
-                for (f in listOf(StatusFilter.BUSY, StatusFilter.WATCHING)) {
-                    val on = statusFilter == f
-                    CompactChip(
-                        onClick = { onSelectStatus(f) },
-                        label = { Text(f.label, maxLines = 1, fontSize = 11.sp) },
-                        colors = if (on) ChipDefaults.primaryChipColors(backgroundColor = Orange) else ChipDefaults.secondaryChipColors(),
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+                StatusFilterTile(
+                    label = StatusFilter.BUSY.label,
+                    selected = statusFilter == StatusFilter.BUSY,
+                    dotColor = Color(0xFF60A5FA),
+                    onClick = { onSelectStatus(StatusFilter.BUSY) },
+                    modifier = Modifier.weight(1f),
+                )
+                StatusFilterTile(
+                    label = StatusFilter.WATCHING.label,
+                    selected = statusFilter == StatusFilter.WATCHING,
+                    dotColor = Green,
+                    onClick = { onSelectStatus(StatusFilter.WATCHING) },
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
         item(key = "status_row_3") {
-            val on = statusFilter == StatusFilter.ARCHIVED
-            CompactChip(
-                onClick = { onSelectStatus(StatusFilter.ARCHIVED) },
-                label = { Text(StatusFilter.ARCHIVED.label, maxLines = 1, fontSize = 11.sp) },
-                colors = if (on) ChipDefaults.primaryChipColors(backgroundColor = Orange) else ChipDefaults.secondaryChipColors(),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
-            )
+            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+                StatusFilterTile(
+                    label = StatusFilter.ARCHIVED.label,
+                    selected = statusFilter == StatusFilter.ARCHIVED,
+                    dotColor = null,
+                    onClick = { onSelectStatus(StatusFilter.ARCHIVED) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
         item(key = "sec_project") { Section("按项目", Faint) }
         if (err != null) item { Note(err, Amber) }
@@ -157,6 +175,44 @@ internal fun FilterMenuScreen(
                 colors = ChipDefaults.childChipColors(contentColor = Faint),
             )
         }
+    }
+}
+
+@Composable
+private fun StatusFilterTile(
+    label: String,
+    selected: Boolean,
+    dotColor: Color?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .height(36.dp)
+            .clip(RoundedCornerShape(15.dp))
+            .background(if (selected) Orange else Color(0xFF1B1D22))
+            .border(1.dp, if (selected) Orange else Color(0xFF2A2E37), RoundedCornerShape(15.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (dotColor != null) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(if (selected) Color.White else dotColor),
+            )
+        }
+        Text(
+            label,
+            color = if (selected) Color.White else Color(0xFFD1D5DB),
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
