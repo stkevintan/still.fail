@@ -34,11 +34,7 @@ class WatchApp : Application() {
                 vibrationPattern = longArrayOf(0, 180, 120, 180)
             },
         )
-        nm.createNotificationChannel(
-            NotificationChannel(LiveWatchService.CHANNEL, "盯紧模式", NotificationManager.IMPORTANCE_LOW).apply {
-                setShowBadge(false)
-            },
-        )
+        nm.deleteNotificationChannel("live_watch")
         Core.ensure(this)
         Notify.follow(this)
         Updates.init(this)

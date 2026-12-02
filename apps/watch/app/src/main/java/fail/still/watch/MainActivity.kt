@@ -545,7 +545,6 @@ private fun ListScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val updateState by Updates.state.collectAsState()
-    val liveWatch by LiveWatchService.state.collectAsState()
     val (value, topicErr) = chatsState
     val isArchivedView = statusFilter == StatusFilter.ARCHIVED
     val archiveData = if (isArchivedView) archiveOf(value) else null
@@ -736,17 +735,6 @@ private fun ListScreen(
                 }
             }
         }
-        if (liveWatch.active) {
-            item(key = "live_top_banner") {
-                Chip(
-                    onClick = { LiveWatchService.stop(context) },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("● 盯紧中 · ${LiveWatchService.formatRemaining(liveWatch.remainingSec)}", maxLines = 1, fontSize = 12.sp) },
-                    secondaryLabel = { Text("实时保持连接，点此停止", fontSize = 10.sp) },
-                    colors = ChipDefaults.primaryChipColors(backgroundColor = Color(0xFF244D32)),
-                )
-            }
-        }
         if (updateState is UpdateState.Ready || updateState is UpdateState.Available || updateState is UpdateState.NeedPermission) {
             updateBannerItems(updateState, context, keyPrefix = "top_")
         }
@@ -846,34 +834,6 @@ private fun ListScreen(
             }
         }
         item(key = "sec_tools") { Section("工具", Faint) }
-        // #10: Temporary 30-minute real-time foreground keep-alive mode
-        item(key = "live_watch_btn") {
-            if (liveWatch.active) {
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
-                    CompactChip(
-                        onClick = { LiveWatchService.start(context, 30) },
-                        label = { Text("续满 30 分", maxLines = 1, fontSize = 11.sp) },
-                        colors = ChipDefaults.primaryChipColors(backgroundColor = Color(0xFF244D32)),
-                        modifier = Modifier.weight(1f),
-                    )
-                    CompactChip(
-                        onClick = { LiveWatchService.stop(context) },
-                        label = { Text("停止盯紧", maxLines = 1, fontSize = 11.sp) },
-                        colors = ChipDefaults.outlinedChipColors(contentColor = Red),
-                        border = ChipDefaults.outlinedChipBorder(borderColor = Red),
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            } else {
-                Chip(
-                    onClick = { LiveWatchService.start(context, 30) },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("盯紧 30 分钟", maxLines = 1) },
-                    secondaryLabel = { Text("后台保活 · 有回复立即震动", fontSize = 10.sp) },
-                    colors = ChipDefaults.secondaryChipColors(),
-                )
-            }
-        }
         // #8: Stations & long-running background jobs status page
         item(key = "status_btn") {
             Chip(
