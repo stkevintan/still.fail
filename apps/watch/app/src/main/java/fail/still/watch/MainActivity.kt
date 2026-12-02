@@ -58,6 +58,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -144,6 +145,7 @@ class MainActivity : ComponentActivity() {
         // back in view: its links looked at again (the core's wake: a watch's network sleeps with it)
         Core.fire("client.wake", JSONObject().put("away", 60_000).put("network", true).put("retry", false))
         Core.fire("client.focus", JSONObject().put("visible", true).put("focused", true))
+        Updates.onResume(this)
     }
 
     override fun onPause() {
@@ -395,6 +397,8 @@ private fun ListScreen(
     onOpen: (Chat) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val updateState by Updates.state.collectAsState()
     val (value, topicErr) = chatsState
     val all = chatsOf(value)
     val sorted = all.sortedWith(
@@ -438,6 +442,7 @@ private fun ListScreen(
                 colors = ChipDefaults.primaryChipColors(backgroundColor = Orange),
             )
         }
+        updateBannerItems(updateState, context)
         if (topicErr != null) item { Note(topicErr, Amber) }
         else if (value == null) item { CircularProgressIndicator() }
         (value as? JSONObject)?.optJSONObject("trouble")?.optString("text")?.takeIf { it.isNotEmpty() }?.let { item { Note(it, Amber) } }
@@ -463,6 +468,22 @@ private fun ListScreen(
                 )
             }
         }
+        item(key = "checkUpdate") {
+            val checking = updateState is UpdateState.Checking
+            CompactChip(
+                onClick = { if (!checking) Updates.checkNow(context) },
+                label = {
+                    val label = when (updateState) {
+                        UpdateState.Checking -> "正在检查更新…"
+                        UpdateState.UpToDate -> "v${BuildConfig.VERSION_NAME} · 已是最新"
+                        else -> "v${BuildConfig.VERSION_NAME} · 检查更新"
+                    }
+                    Text(label, fontSize = 11.sp)
+                },
+                colors = ChipDefaults.outlinedChipColors(contentColor = Faint),
+                border = ChipDefaults.outlinedChipBorder(borderColor = Line),
+            )
+        }
         item {
             CompactChip(
                 onClick = { scope.launch { runCatching { Core.call("auth.signOut", JSONObject().put("account", sub)) }.onFailure { Log.w("sfwatch", "signOut: $it") } } },
@@ -470,6 +491,86 @@ private fun ListScreen(
                 colors = ChipDefaults.childChipColors(contentColor = Faint),
             )
         }
+    }
+}
+
+private fun ScalingLazyListScope.updateBannerItems(state: UpdateState, context: android.content.Context) {
+    when (state) {
+        is UpdateState.Available -> item(key = "upd_avail") {
+            Chip(
+                onClick = { Updates.downloadNow(context) },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("发现新版本 v${state.release.versionName}", maxLines = 1) },
+                secondaryLabel = { Text("点此下载 (${formatBytes(state.release.size)})", fontSize = 11.sp) },
+                colors = ChipDefaults.primaryChipColors(backgroundColor = Color(0xFF2B3A42)),
+            )
+        }
+        is UpdateState.Downloading -> item(key = "upd_dl") {
+            Chip(
+                onClick = {},
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("正在下载 v${state.release.versionName} (${state.percent}%)", maxLines = 1, fontSize = 12.sp) },
+                secondaryLabel = { Text("下载完可直接安装", fontSize = 11.sp, color = Faint) },
+                colors = ChipDefaults.secondaryChipColors(),
+            )
+        }
+        is UpdateState.Ready -> item(key = "upd_ready") {
+            Chip(
+                onClick = { Updates.install(context) },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("更新到 v${state.release.versionName}", maxLines = 1) },
+                secondaryLabel = {
+                    val sub = state.release.notes.lineSequence().firstOrNull { it.isNotBlank() }?.trim() ?: "安装包已就绪，点此安装"
+                    Text(sub, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp)
+                },
+                colors = ChipDefaults.primaryChipColors(backgroundColor = Color(0xFF2E6B3E)),
+            )
+        }
+        is UpdateState.NeedPermission -> {
+            item(key = "upd_perm") {
+                Chip(
+                    onClick = { Updates.install(context) },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("需要安装权限 · 点此重试", maxLines = 1, fontSize = 12.sp) },
+                    secondaryLabel = {
+                        Text(
+                            if (state.settingsUnavailable) "手表无设置页，需电脑执行一次 appops 赋权"
+                            else "请在系统页允许安装未知应用后返回",
+                            maxLines = 2,
+                            fontSize = 10.sp,
+                        )
+                    },
+                    colors = ChipDefaults.primaryChipColors(backgroundColor = Color(0xFF6B4E1B)),
+                )
+            }
+            if (state.settingsUnavailable) {
+                item(key = "upd_perm_cmd") {
+                    Note("adb shell appops set fail.still.watch REQUEST_INSTALL_PACKAGES allow", Amber)
+                }
+            }
+        }
+        is UpdateState.Installing -> item(key = "upd_inst") {
+            Chip(
+                onClick = { Updates.install(context) },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("正在安装 v${state.release.versionName}…", maxLines = 1, fontSize = 12.sp) },
+                secondaryLabel = { Text("请确认系统弹窗；无响应点此重试", fontSize = 10.sp, color = Faint) },
+                colors = ChipDefaults.secondaryChipColors(),
+            )
+        }
+        is UpdateState.Error -> item(key = "upd_err") {
+            Chip(
+                onClick = {
+                    if (state.release != null) Updates.install(context)
+                    else Updates.checkNow(context)
+                },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("更新出错 · 点此重试", maxLines = 1, fontSize = 12.sp) },
+                secondaryLabel = { Text(state.message, maxLines = 3, overflow = TextOverflow.Ellipsis, fontSize = 10.sp, color = Amber) },
+                colors = ChipDefaults.secondaryChipColors(),
+            )
+        }
+        else -> Unit
     }
 }
 

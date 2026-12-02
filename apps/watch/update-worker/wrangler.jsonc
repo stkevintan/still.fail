@@ -1,0 +1,11 @@
+{
+  "name": "stillfail-watch-update",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "routes": [{ "pattern": "watch.divcat.net", "custom_domain": true }],
+  "vars": {
+    "GITHUB_REPO": "stkevintan/still.fail",
+    "LATEST_TAG": "watch-latest"
+  }
+}

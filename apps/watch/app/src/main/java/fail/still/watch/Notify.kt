@@ -35,6 +35,7 @@ class WatchApp : Application() {
         )
         Core.ensure(this)
         Notify.follow(this)
+        Updates.init(this)
     }
 }
 
@@ -96,6 +97,24 @@ object Notify {
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .build()
         runCatching { NotificationManagerCompat.from(context).notify(n.optString("tag"), 1, notice) }
+    }
+
+    fun showUpdateDone(context: Context, versionName: String) {
+        val open = PendingIntent.getActivity(
+            context, "update_done".hashCode(),
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val body = "still.fail 已更新到 v$versionName，点此打开"
+        val notice = NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(0xFFE5704A.toInt())
+            .setContentTitle("更新完成")
+            .setContentText(body)
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .build()
+        runCatching { NotificationManagerCompat.from(context).notify("update_done", 2, notice) }
     }
 
     class Wake(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
