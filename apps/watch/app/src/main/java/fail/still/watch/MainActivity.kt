@@ -1310,7 +1310,6 @@ private fun ChatScreen(
                 Working(
                     seconds = ((now - working.second).coerceAtLeast(0)) / 1000,
                     doing = doing,
-                    onClick = if (working.first.isNotEmpty()) ({ onOpenHistory(currentChat, working.first) }) else null,
                 )
             }
         } else if (opened?.pending == true) item { Note("正在创建会话…", Faint) }
@@ -1466,13 +1465,12 @@ internal fun Section(label: String, color: Color) {
 
 /** The working agent: how long it has been at it, and its latest step (its card's line marked now). */
 @Composable
-private fun Working(seconds: Long, doing: String?, onClick: (() -> Unit)? = null) {
+private fun Working(seconds: Long, doing: String?) {
     Column(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 4.dp)
             .border(1.dp, Orange, RoundedCornerShape(12.dp))
-            .let { m -> if (onClick != null) m.clickable(onClick = onClick) else m }
             .padding(horizontal = 10.dp, vertical = 6.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1481,9 +1479,6 @@ private fun Working(seconds: Long, doing: String?, onClick: (() -> Unit)? = null
         }
         if (!doing.isNullOrBlank()) {
             Text(doing, color = Faint, fontSize = 11.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
-        }
-        if (onClick != null) {
-            Text("点此查看执行步骤 ›", color = Orange, fontSize = 10.sp, modifier = Modifier.padding(top = 2.dp))
         }
     }
 }
@@ -2081,8 +2076,8 @@ private fun ModelPickScreen(
         if (pick != null) {
             val currentLine = listOfNotNull(
                 pick.modelText.takeIf { it.isNotEmpty() },
-                pick.draftRuntime.takeIf { it.isNotEmpty() }?.let { runtimeLabel(it) },
                 pick.draftEffort.takeIf { it.isNotEmpty() } ?: if (pick.efforts.isNotEmpty()) "默认深度" else null,
+                pick.draftRuntime.takeIf { it.isNotEmpty() }?.let { runtimeLabel(it) },
             ).joinToString(" · ")
             if (currentLine.isNotEmpty()) item { Note(currentLine, Color.White) }
             if (pick.safeModeBlock.isNotEmpty()) item { Note(pick.safeModeBlock, Amber) }
@@ -2117,24 +2112,20 @@ private fun ModelPickScreen(
                     }
                 }
             }
-            if (!pick.runtimeFixed && pick.runtimes.size > 1) {
-                item { Section("运行时", Faint) }
-                for (pair in pick.runtimes.chunked(2)) {
-                    item(key = "rt:${pair.joinToString(",")}") {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
-                            for (rt in pair) {
-                                val selected = rt == pick.draftRuntime
-                                CompactChip(
-                                    onClick = { draftSet(JSONObject().put("runtime", rt)) },
-                                    enabled = !saving,
-                                    label = { Text(runtimeLabel(rt), maxLines = 1, fontSize = 11.sp) },
-                                    colors = if (selected) ChipDefaults.primaryChipColors(backgroundColor = Orange)
-                                    else ChipDefaults.outlinedChipColors(contentColor = Color.White),
-                                    border = if (selected) ChipDefaults.chipBorder() else ChipDefaults.outlinedChipBorder(borderColor = Line),
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        }
+            if (pick.options.isNotEmpty()) {
+                item { Section("模型", Faint) }
+                val ordered = pick.options.sortedByDescending { it.liked }
+                for (o in ordered) {
+                    val selected = o.model == pick.draftModel
+                    item(key = "m:${o.model}") {
+                        Chip(
+                            onClick = { draftSet(JSONObject().put("model", o.model)) },
+                            enabled = !saving,
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text((if (o.liked) "★ " else "") + o.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            secondaryLabel = if (o.usualText.isNotEmpty()) ({ Text(o.usualText, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp) }) else null,
+                            colors = if (selected) ChipDefaults.primaryChipColors(backgroundColor = Orange) else ChipDefaults.secondaryChipColors(),
+                        )
                     }
                 }
             }
@@ -2160,20 +2151,24 @@ private fun ModelPickScreen(
                     }
                 }
             }
-            if (pick.options.isNotEmpty()) {
-                item { Section("模型", Faint) }
-                val ordered = pick.options.sortedByDescending { it.liked }
-                for (o in ordered) {
-                    val selected = o.model == pick.draftModel
-                    item(key = "m:${o.model}") {
-                        Chip(
-                            onClick = { draftSet(JSONObject().put("model", o.model)) },
-                            enabled = !saving,
-                            modifier = Modifier.fillMaxWidth(),
-                            label = { Text((if (o.liked) "★ " else "") + o.shortName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            secondaryLabel = if (o.usualText.isNotEmpty()) ({ Text(o.usualText, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp) }) else null,
-                            colors = if (selected) ChipDefaults.primaryChipColors(backgroundColor = Orange) else ChipDefaults.secondaryChipColors(),
-                        )
+            if (!pick.runtimeFixed && pick.runtimes.size > 1) {
+                item { Section("运行时", Faint) }
+                for (pair in pick.runtimes.chunked(2)) {
+                    item(key = "rt:${pair.joinToString(",")}") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
+                            for (rt in pair) {
+                                val selected = rt == pick.draftRuntime
+                                CompactChip(
+                                    onClick = { draftSet(JSONObject().put("runtime", rt)) },
+                                    enabled = !saving,
+                                    label = { Text(runtimeLabel(rt), maxLines = 1, fontSize = 11.sp) },
+                                    colors = if (selected) ChipDefaults.primaryChipColors(backgroundColor = Orange)
+                                    else ChipDefaults.outlinedChipColors(contentColor = Color.White),
+                                    border = if (selected) ChipDefaults.chipBorder() else ChipDefaults.outlinedChipBorder(borderColor = Line),
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
                     }
                 }
             }

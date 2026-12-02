@@ -539,8 +539,8 @@ fun newChatOf(value: Any?): NewChatInfo? {
     val pick = v.optJSONObject("pick")
     val pickVal = pick?.optJSONObject("value")
     val pickOpt = pick?.optJSONObject("valueOption")
-    val modelName = pickOpt?.str("shortName").orEmpty()
-        .ifEmpty { pickOpt?.str("name").orEmpty() }
+    val modelName = pickOpt?.str("name").orEmpty()
+        .ifEmpty { pickOpt?.str("shortName").orEmpty() }
         .ifEmpty { pickVal?.str("model").orEmpty() }
     val runtime = pickVal?.str("runtime").orEmpty().ifEmpty { v.str("runtime") }
     val effort = pickVal?.str("effort").orEmpty().ifEmpty { v.str("effort") }
