@@ -528,8 +528,8 @@ private fun ScalingLazyListScope.addApprovalCardItems(
     }
 
     card.vaultAsk?.let { v ->
-        val pending = v.status.isEmpty()
-        item(key = "$prefix:vault_hdr") { Section(if (pending) "密钥库审批" else "密钥：${v.status}", Amber) }
+        val pending = v.status.isEmpty() && v.answer != "decided"
+        item(key = "$prefix:vault_hdr") { Section(if (pending) "密钥库审批" else "密钥：${v.status.ifEmpty { "已处理" }}", Amber) }
         item(key = "$prefix:vault_box") {
             ApprovalSummaryBox(
                 title = v.name.ifEmpty { "密钥请求" },
@@ -558,9 +558,9 @@ private fun ScalingLazyListScope.addApprovalCardItems(
     }
 
     card.passwordAsk?.let { p ->
-        val pending = p.status.isEmpty()
+        val pending = p.status.isEmpty() && p.answer != "decided"
         val label = p.query.ifEmpty { p.uri }.ifEmpty { "密码库请求" }
-        item(key = "$prefix:pw_hdr") { Section(if (pending) "密码管理器审批" else "密码：${p.status}", Amber) }
+        item(key = "$prefix:pw_hdr") { Section(if (pending) "密码管理器审批" else "密码：${p.status.ifEmpty { "已处理" }}", Amber) }
         item(key = "$prefix:pw_box") {
             ApprovalSummaryBox(
                 title = label,

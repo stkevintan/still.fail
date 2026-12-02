@@ -536,11 +536,11 @@ private fun ListScreen(
         filtered
     } else {
         filtered.sortedWith(
-            compareByDescending<Chat> { it.waiting }
+            compareByDescending<Chat> { it.pinned }
+                .thenByDescending { it.waiting }
                 .thenByDescending { it.tone == "alert" }
                 .thenByDescending { it.working }
-                .thenByDescending { it.unread }
-                .thenByDescending { it.pinned },
+                .thenByDescending { it.unread },
         )
     }
     val chats = if (isArchivedView) sorted else sorted.take(limit)
@@ -1314,8 +1314,6 @@ private fun ChatScreen(
             }
         } else if (opened?.pending == true) item { Note("正在创建会话…", Faint) }
         else if (!opened?.stateText.isNullOrEmpty() && opened?.decisionCard == null) item { Note(opened!!.stateText, Faint) }
-        error?.let { item { Note(it, Amber) } }
-        busy?.let { item { Note("处理中：$it") } }
         if (opened != null) {
             addDecisionAndAskItems(
                 workspace = workspace,
@@ -1327,6 +1325,8 @@ private fun ChatScreen(
                 onReplyCard = { seq, placeholder -> onReplyCard(currentChat, seq, placeholder) },
             )
         }
+        error?.let { item { Note(it, Amber) } }
+        busy?.let { item { Note("处理中：$it") } }
         item { Section("回复", Faint) }
         item {
             Chip(

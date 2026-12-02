@@ -426,16 +426,26 @@ private fun parseCard(seq: Long, card: JSONObject?, fallbackOptions: List<Option
 private fun PendingCard.hasOpenApproval(): Boolean =
     (rigAsk != null && rigAsk.status.isEmpty()) ||
         (phoneAsk != null && phoneAsk.status.isEmpty()) ||
-        (vaultAsk != null && vaultAsk.status.isEmpty()) ||
-        (passwordAsk != null && passwordAsk.status.isEmpty()) ||
+        (vaultAsk != null && vaultAsk.status.isEmpty() && vaultAsk.answer != "decided") ||
+        (passwordAsk != null && passwordAsk.status.isEmpty() && passwordAsk.answer != "decided") ||
         (signInAsk != null && signInAsk.status.isEmpty())
 
 /** The `chat` topic's value (ChatView). */
 fun openedOf(value: Any?): Opened? {
     val v = value as? JSONObject ?: return null
+    val decision = v.optJSONObject("decision")?.takeIf { !it.optBoolean("dismissed") }
+    val decisionSeq = decision?.optLong("seq") ?: 0L
+    val decisionOptions = parseOptions(decision?.optJSONArray("options"))
+    val decisionCard = decision?.let { d ->
+        parseCard(decisionSeq, d.optJSONObject("card"), decisionOptions)
+    }
+    val rawMessages = v.optJSONArray("messages").objects()
+    val lastPersonSeq = rawMessages
+        .filter { it.str("authorKind") == "person" }
+        .maxOfOrNull { it.optLong("seq") } ?: 0L
     val pendingAsks = mutableListOf<PendingCard>()
     val seenAskSeqs = mutableSetOf<Long>()
-    val messages = v.optJSONArray("messages").objects().mapNotNull { m ->
+    val messages = rawMessages.mapNotNull { m ->
         val seq = m.optLong("seq")
         val agent = m.str("authorKind") == "agent"
         val by = m.optJSONObject("by")
@@ -447,7 +457,9 @@ fun openedOf(value: Any?): Opened? {
             m.str("text")
         }
         val msgCard = m.optJSONObject("card")?.let { parseCard(seq, it) }
-        if (msgCard != null && msgCard.hasOpenApproval() && seenAskSeqs.add(seq)) {
+        val msgResolved = m.optJSONObject("decision")?.optBoolean("resolved") == true
+        val concurrentBatch = decisionCard != null && decisionCard.isSpecialAsk && seq > lastPersonSeq
+        if (msgCard != null && msgCard.hasOpenApproval() && (!msgResolved || concurrentBatch) && seenAskSeqs.add(seq)) {
             pendingAsks.add(msgCard)
         }
         val blocks = parseBlocks(text)
@@ -473,12 +485,6 @@ fun openedOf(value: Any?): Opened? {
             unsure = o.optBoolean("unsure"),
             finalFail = o.optBoolean("final"),
         )
-    }
-    val decision = v.optJSONObject("decision")?.takeIf { !it.optBoolean("dismissed") }
-    val decisionSeq = decision?.optLong("seq") ?: 0L
-    val decisionOptions = parseOptions(decision?.optJSONArray("options"))
-    val decisionCard = decision?.let { d ->
-        parseCard(decisionSeq, d.optJSONObject("card"), decisionOptions)
     }
     // Avoid showing the same seq twice if decision already carries the approval card
     val extraAsks = pendingAsks.filter { it.seq != decisionSeq }
