@@ -643,7 +643,9 @@ private fun ListScreen(
                 )
             }
         }
-        updateBannerItems(updateState, context)
+        if (updateState is UpdateState.Ready || updateState is UpdateState.Available || updateState is UpdateState.NeedPermission) {
+            updateBannerItems(updateState, context, keyPrefix = "top_")
+        }
         // #7: Low-presence secondary menu trigger for status & project filters
         item(key = "filter_menu_trigger") {
             CompactChip(
@@ -791,21 +793,14 @@ private fun ListScreen(
                 colors = ChipDefaults.secondaryChipColors(),
             )
         }
+        val curUpdate = updateState
         item(key = "checkUpdate") {
-            val checking = updateState is UpdateState.Checking
-            CompactChip(
-                onClick = { if (!checking) Updates.checkNow(context) },
-                label = {
-                    val label = when (updateState) {
-                        UpdateState.Checking -> "正在检查更新…"
-                        UpdateState.UpToDate -> "v${BuildConfig.VERSION_NAME} · 已是最新"
-                        else -> "v${BuildConfig.VERSION_NAME} · 检查更新"
-                    }
-                    Text(label, fontSize = 11.sp)
-                },
-                colors = ChipDefaults.outlinedChipColors(contentColor = Faint),
-                border = ChipDefaults.outlinedChipBorder(borderColor = Line),
-            )
+            UpdateActionButton(curUpdate, context)
+        }
+        if (curUpdate is UpdateState.NeedPermission && curUpdate.settingsUnavailable) {
+            item(key = "bottom_upd_perm_cmd") {
+                Note("adb shell appops set fail.still.watch REQUEST_INSTALL_PACKAGES allow", Amber)
+            }
         }
         item {
             CompactChip(
@@ -817,9 +812,86 @@ private fun ListScreen(
     }
 }
 
-private fun ScalingLazyListScope.updateBannerItems(state: UpdateState, context: android.content.Context) {
+@Composable
+private fun UpdateActionButton(state: UpdateState, context: android.content.Context) {
     when (state) {
-        is UpdateState.Available -> item(key = "upd_avail") {
+        UpdateState.Idle, UpdateState.Checking, UpdateState.UpToDate -> {
+            val checking = state is UpdateState.Checking
+            CompactChip(
+                onClick = { if (!checking) Updates.checkNow(context) },
+                label = {
+                    val label = when (state) {
+                        UpdateState.Checking -> "正在检查更新…"
+                        UpdateState.UpToDate -> "v${BuildConfig.VERSION_NAME} · 已是最新"
+                        else -> "v${BuildConfig.VERSION_NAME} · 检查更新"
+                    }
+                    Text(label, fontSize = 11.sp)
+                },
+                colors = ChipDefaults.outlinedChipColors(contentColor = Faint),
+                border = ChipDefaults.outlinedChipBorder(borderColor = Line),
+            )
+        }
+        is UpdateState.Available -> Chip(
+            onClick = { Updates.downloadNow(context) },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("发现新版本 v${state.release.versionName}", maxLines = 1, fontSize = 12.sp) },
+            secondaryLabel = { Text("点此下载 (${formatBytes(state.release.size)})", fontSize = 10.sp) },
+            colors = ChipDefaults.primaryChipColors(backgroundColor = Color(0xFF2B3A42)),
+        )
+        is UpdateState.Downloading -> Chip(
+            onClick = {},
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("正在下载 v${state.release.versionName} (${state.percent}%)", maxLines = 1, fontSize = 12.sp) },
+            secondaryLabel = { Text("下载完可直接点此安装", fontSize = 10.sp, color = Faint) },
+            colors = ChipDefaults.secondaryChipColors(),
+        )
+        is UpdateState.Ready -> Chip(
+            onClick = { Updates.install(context) },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("更新到 v${state.release.versionName}", maxLines = 1, fontSize = 12.sp) },
+            secondaryLabel = {
+                val sub = state.release.notes.lineSequence().firstOrNull { it.isNotBlank() }?.trim() ?: "安装包已就绪，点此安装"
+                Text(sub, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 10.sp)
+            },
+            colors = ChipDefaults.primaryChipColors(backgroundColor = Color(0xFF2E6B3E)),
+        )
+        is UpdateState.NeedPermission -> Chip(
+            onClick = { Updates.install(context) },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("需要安装权限 · 点此重试", maxLines = 1, fontSize = 12.sp) },
+            secondaryLabel = {
+                Text(
+                    if (state.settingsUnavailable) "手表无设置页，需电脑执行一次 appops 赋权"
+                    else "请在系统页允许安装未知应用后返回",
+                    maxLines = 2,
+                    fontSize = 10.sp,
+                )
+            },
+            colors = ChipDefaults.primaryChipColors(backgroundColor = Color(0xFF6B4E1B)),
+        )
+        is UpdateState.Installing -> Chip(
+            onClick = { Updates.install(context) },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("正在安装 v${state.release.versionName}…", maxLines = 1, fontSize = 12.sp) },
+            secondaryLabel = { Text("请确认系统弹窗；无响应点此重试", fontSize = 10.sp, color = Faint) },
+            colors = ChipDefaults.secondaryChipColors(),
+        )
+        is UpdateState.Error -> Chip(
+            onClick = {
+                if (state.release != null) Updates.install(context)
+                else Updates.checkNow(context)
+            },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("更新出错 · 点此重试", maxLines = 1, fontSize = 12.sp) },
+            secondaryLabel = { Text(state.message, maxLines = 3, overflow = TextOverflow.Ellipsis, fontSize = 10.sp, color = Amber) },
+            colors = ChipDefaults.secondaryChipColors(),
+        )
+    }
+}
+
+private fun ScalingLazyListScope.updateBannerItems(state: UpdateState, context: android.content.Context, keyPrefix: String) {
+    when (state) {
+        is UpdateState.Available -> item(key = "${keyPrefix}upd_avail") {
             Chip(
                 onClick = { Updates.downloadNow(context) },
                 modifier = Modifier.fillMaxWidth(),
@@ -828,7 +900,7 @@ private fun ScalingLazyListScope.updateBannerItems(state: UpdateState, context: 
                 colors = ChipDefaults.primaryChipColors(backgroundColor = Color(0xFF2B3A42)),
             )
         }
-        is UpdateState.Downloading -> item(key = "upd_dl") {
+        is UpdateState.Downloading -> item(key = "${keyPrefix}upd_dl") {
             Chip(
                 onClick = {},
                 modifier = Modifier.fillMaxWidth(),
@@ -837,7 +909,7 @@ private fun ScalingLazyListScope.updateBannerItems(state: UpdateState, context: 
                 colors = ChipDefaults.secondaryChipColors(),
             )
         }
-        is UpdateState.Ready -> item(key = "upd_ready") {
+        is UpdateState.Ready -> item(key = "${keyPrefix}upd_ready") {
             Chip(
                 onClick = { Updates.install(context) },
                 modifier = Modifier.fillMaxWidth(),
@@ -850,7 +922,7 @@ private fun ScalingLazyListScope.updateBannerItems(state: UpdateState, context: 
             )
         }
         is UpdateState.NeedPermission -> {
-            item(key = "upd_perm") {
+            item(key = "${keyPrefix}upd_perm") {
                 Chip(
                     onClick = { Updates.install(context) },
                     modifier = Modifier.fillMaxWidth(),
@@ -867,12 +939,12 @@ private fun ScalingLazyListScope.updateBannerItems(state: UpdateState, context: 
                 )
             }
             if (state.settingsUnavailable) {
-                item(key = "upd_perm_cmd") {
+                item(key = "${keyPrefix}upd_perm_cmd") {
                     Note("adb shell appops set fail.still.watch REQUEST_INSTALL_PACKAGES allow", Amber)
                 }
             }
         }
-        is UpdateState.Installing -> item(key = "upd_inst") {
+        is UpdateState.Installing -> item(key = "${keyPrefix}upd_inst") {
             Chip(
                 onClick = { Updates.install(context) },
                 modifier = Modifier.fillMaxWidth(),
@@ -881,7 +953,7 @@ private fun ScalingLazyListScope.updateBannerItems(state: UpdateState, context: 
                 colors = ChipDefaults.secondaryChipColors(),
             )
         }
-        is UpdateState.Error -> item(key = "upd_err") {
+        is UpdateState.Error -> item(key = "${keyPrefix}upd_err") {
             Chip(
                 onClick = {
                     if (state.release != null) Updates.install(context)

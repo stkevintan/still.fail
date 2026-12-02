@@ -254,6 +254,8 @@ object Updates {
         val conn = (URL(feedUrl).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
             readTimeout = 20_000
+            useCaches = false
+            setRequestProperty("Cache-Control", "no-cache")
             setRequestProperty("User-Agent", "stillfail-watch/${BuildConfig.VERSION_NAME}")
             setRequestProperty("Accept", "application/json")
         }
