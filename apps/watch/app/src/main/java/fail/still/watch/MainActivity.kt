@@ -61,6 +61,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -76,7 +77,10 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import androidx.wear.compose.foundation.rememberSwipeToDismissBoxState
 import androidx.wear.compose.foundation.lazy.ScalingLazyColumn
 import androidx.wear.compose.foundation.lazy.ScalingLazyListScope
@@ -103,8 +107,12 @@ import org.json.JSONObject
 
 internal val Orange = Color(0xFFE5704A)
 internal val Amber = Color(0xFFF2B84B)
+internal val Blue = Color(0xFF60A5FA)
 internal val Red = Color(0xFFE8685A)
 internal val Bubble = Color(0xFF202124)
+internal val CardBg = Color(0xFF16181E)
+internal val CardBorder = Color(0xFF232732)
+internal val PendingBg = Color(0xFF1D1915)
 internal val Mine = Color(0xFF3A2A22)
 internal val Line = Color(0xFF3C4043)
 internal val Faint = Color(0xFF9AA0A6)
@@ -120,10 +128,11 @@ internal enum class StatusFilter(val label: String) {
 private sealed interface Screen {
     data object List : Screen
     data object Workspaces : Screen
+    data object Settings : Screen
     data object NewChat : Screen
-    data object PickStation : Screen
+    data class PickStation(val back: Screen = Screen.NewChat) : Screen
     data object Filter : Screen
-    data object Status : Screen
+    data class Status(val back: Screen = Screen.Settings) : Screen
     data class PickModel(val station: String, val of: String, val title: String, val back: Screen) : Screen
     data class Open(val chat: Chat) : Screen
     data class History(val chat: Chat, val agentKey: String) : Screen
@@ -219,12 +228,10 @@ private fun Signed(sub: String) {
         val listState = rememberScalingLazyListState()
         val renderList: @Composable (Boolean) -> Unit = { active ->
             ListScreen(
-                sub = sub,
                 workspace = workspaceId,
                 name = workspaceName,
                 wsCount = wsCount,
                 chatsState = chatsState,
-                newChatInfo = newChatOf(newChatState.first),
                 statusFilter = statusFilter,
                 projectFilter = projectFilter,
                 onOpenFilter = { screen = Screen.Filter },
@@ -233,7 +240,7 @@ private fun Signed(sub: String) {
                     projectFilter = null
                     limit = 30
                 },
-                onOpenStatus = { screen = Screen.Status },
+                onOpenSettings = { screen = Screen.Settings },
                 listState = listState,
                 limit = limit,
                 onLimit = { limit = it },
@@ -261,6 +268,27 @@ private fun Signed(sub: String) {
                             selectedWsId = id
                             screen = Screen.List
                         },
+                        onDone = { screen = Screen.List },
+                    )
+                }
+            }
+            Screen.Settings -> key("settings:$workspaceId") {
+                BackHandler { screen = Screen.List }
+                SwipeToDismissBox(
+                    state = rememberSwipeToDismissBoxState(),
+                    backgroundKey = "list:$workspaceId",
+                    contentKey = "settings:$workspaceId",
+                    onDismissed = { screen = Screen.List },
+                ) { isBackground ->
+                    if (isBackground) renderList(false)
+                    else SettingsScreen(
+                        sub = sub,
+                        newChatInfo = newChatOf(newChatState.first),
+                        onOpenStatus = { screen = Screen.Status(Screen.Settings) },
+                        onPickModel = { stationAddr ->
+                            screen = Screen.PickModel(stationAddr, "new", "默认模型", Screen.Settings)
+                        },
+                        onPickStation = { screen = Screen.PickStation(Screen.Settings) },
                         onDone = { screen = Screen.List },
                     )
                 }
@@ -300,18 +328,18 @@ private fun Signed(sub: String) {
                     )
                 }
             }
-            Screen.Status -> key("status:$workspaceId") {
-                BackHandler { screen = Screen.List }
+            is Screen.Status -> key("status:$workspaceId:${s.back}") {
+                BackHandler { screen = s.back }
                 SwipeToDismissBox(
                     state = rememberSwipeToDismissBoxState(),
-                    backgroundKey = "list:$workspaceId",
+                    backgroundKey = "back:${s.back}",
                     contentKey = "status:$workspaceId",
-                    onDismissed = { screen = Screen.List },
+                    onDismissed = { screen = s.back },
                 ) { isBackground ->
-                    if (isBackground) renderList(false)
+                    if (isBackground) Box(Modifier.fillMaxSize().background(Color.Black))
                     else StatusScreen(
                         workspace = workspaceId,
-                        onDone = { screen = Screen.List },
+                        onDone = { screen = s.back },
                     )
                 }
             }
@@ -326,7 +354,7 @@ private fun Signed(sub: String) {
                     if (isBackground) renderList(false)
                     else NewChatScreen(
                         newChatState = newChatState,
-                        onPickStation = { screen = Screen.PickStation },
+                        onPickStation = { screen = Screen.PickStation(Screen.NewChat) },
                         onPickModel = { stationAddr ->
                             screen = Screen.PickModel(stationAddr, "new", "选择模型", Screen.NewChat)
                         },
@@ -335,19 +363,19 @@ private fun Signed(sub: String) {
                     )
                 }
             }
-            Screen.PickStation -> key("pickStation:$workspaceId") {
-                BackHandler { screen = Screen.NewChat }
+            is Screen.PickStation -> key("pickStation:$workspaceId:${s.back}") {
+                BackHandler { screen = s.back }
                 SwipeToDismissBox(
                     state = rememberSwipeToDismissBoxState(),
-                    backgroundKey = "newChat:$workspaceId",
+                    backgroundKey = "back:${s.back}",
                     contentKey = "pickStation:$workspaceId",
-                    onDismissed = { screen = Screen.NewChat },
+                    onDismissed = { screen = s.back },
                 ) { isBackground ->
                     if (isBackground) Box(Modifier.fillMaxSize().background(Color.Black))
                     else StationPickScreen(
                         workspace = workspaceId,
                         newChatState = newChatState,
-                        onDone = { screen = Screen.NewChat },
+                        onDone = { screen = s.back },
                     )
                 }
             }
@@ -523,17 +551,15 @@ private fun qrOf(text: String, size: Int): Bitmap {
 
 @Composable
 private fun ListScreen(
-    sub: String,
     workspace: String,
     name: String,
     wsCount: Int,
     chatsState: Pair<Any?, String?>,
-    newChatInfo: NewChatInfo?,
     statusFilter: StatusFilter,
     projectFilter: String?,
     onOpenFilter: () -> Unit,
     onResetFilter: () -> Unit,
-    onOpenStatus: () -> Unit,
+    onOpenSettings: () -> Unit,
     listState: ScalingLazyListState,
     limit: Int,
     onLimit: (Int) -> Unit,
@@ -543,8 +569,11 @@ private fun ListScreen(
     onOpen: (Chat) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
     val updateState by Updates.state.collectAsState()
+    val hasUpdateBadge = updateState is UpdateState.Available ||
+        updateState is UpdateState.Ready ||
+        updateState is UpdateState.NeedPermission ||
+        updateState is UpdateState.Downloading
     val (value, topicErr) = chatsState
     val isArchivedView = statusFilter == StatusFilter.ARCHIVED
     val archiveData = if (isArchivedView) archiveOf(value) else null
@@ -625,6 +654,56 @@ private fun ListScreen(
     if (active) {
         LaunchedEffect(workspace) { Core.fire("client.focus", JSONObject().put("visible", true).put("focused", true).put("chat", JSONObject.NULL).put("workspace", workspace)) }
     }
+    fun ScalingLazyListScope.addChatRows(items: List<Chat>) {
+        for (c in items) {
+            item(key = c.key) {
+                SwipeableChatRow(
+                    c = c,
+                    isScrolling = isScrolling,
+                    isRevealed = revealedKey == c.key,
+                    busy = archivingKey == c.key,
+                    onReveal = { revealedKey = c.key },
+                    onDismissReveal = { if (revealedKey == c.key) revealedKey = null },
+                    onOpen = {
+                        revealedKey = null
+                        confirmSwipeChat = null
+                        onOpen(c)
+                    },
+                    onSwipeAction = { requestSwipeAction(c) },
+                )
+            }
+            if (confirmSwipeChat?.key == c.key) {
+                item(key = "confirm:${c.key}") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp)
+                            .background(Color(0xFF2A1C16), RoundedCornerShape(16.dp))
+                            .border(1.dp, Amber, RoundedCornerShape(16.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(c.swipeAsk, color = Color.White, fontSize = 11.sp, textAlign = TextAlign.Center)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            CompactChip(
+                                onClick = { confirmSwipeChat = null },
+                                label = { Text("取消", maxLines = 1, fontSize = 11.sp) },
+                                colors = ChipDefaults.secondaryChipColors(),
+                                modifier = Modifier.weight(1f),
+                            )
+                            CompactChip(
+                                onClick = { performArchive(c, archived = true) },
+                                label = { Text("归档", maxLines = 1, fontSize = 11.sp) },
+                                colors = ChipDefaults.primaryChipColors(backgroundColor = Color(0xFFC94A38)),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
     Page(listState) {
         item(key = "ws_header") {
             val title = name.ifEmpty { "still.fail" }
@@ -648,15 +727,36 @@ private fun ListScreen(
         }
         item(key = "new_and_filter_row") {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
                     modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(if (hasUpdateBadge) Color(0x26E06B2E) else Color(0xFF17191F))
+                        .border(1.dp, if (hasUpdateBadge) Orange else Color(0xFF2C303B), CircleShape)
+                        .clickable(onClick = onOpenSettings),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    GearIcon(tint = if (hasUpdateBadge) Color(0xFFF48A52) else Color(0xFFD1D5DB))
+                    if (hasUpdateBadge) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 6.dp, end = 6.dp)
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(Orange),
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
                         .weight(1f)
-                        .height(40.dp)
-                        .clip(RoundedCornerShape(20.dp))
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(19.dp))
                         .background(Orange)
                         .clickable(onClick = onNewChat),
                     contentAlignment = Alignment.Center,
@@ -672,14 +772,14 @@ private fun ListScreen(
                 }
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(38.dp)
                         .clip(CircleShape)
-                        .background(if (hasFilter) Color(0x2AE06B2E) else Color(0xFF1C1E23))
-                        .border(1.dp, if (hasFilter) Orange else Color(0xFF30343D), CircleShape)
+                        .background(if (hasFilter) Color(0x26E06B2E) else Color(0xFF17191F))
+                        .border(1.dp, if (hasFilter) Orange else Color(0xFF2C303B), CircleShape)
                         .clickable(onClick = onOpenFilter),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Canvas(modifier = Modifier.size(16.dp)) {
+                    Canvas(modifier = Modifier.size(15.dp)) {
                         val stroke = 2.dp.toPx()
                         val tint = if (hasFilter) Color(0xFFF48A52) else Color(0xFFD1D5DB)
                         val w = size.width
@@ -735,9 +835,6 @@ private fun ListScreen(
                 }
             }
         }
-        if (updateState is UpdateState.Ready || updateState is UpdateState.Available || updateState is UpdateState.NeedPermission) {
-            updateBannerItems(updateState, context, keyPrefix = "top_")
-        }
         if (topicErr != null) item { Note(topicErr, Amber) }
         else if (value == null) item { CircularProgressIndicator() }
         (value as? JSONObject)?.optJSONObject("trouble")?.optString("text")?.takeIf { it.isNotEmpty() }?.let { item { Note(it, Amber) } }
@@ -757,53 +854,24 @@ private fun ListScreen(
                 }
             }
         }
-        for (c in chats) {
-            item(key = c.key) {
-                SwipeableChatRow(
-                    c = c,
-                    isScrolling = isScrolling,
-                    isRevealed = revealedKey == c.key,
-                    busy = archivingKey == c.key,
-                    onReveal = { revealedKey = c.key },
-                    onDismissReveal = { if (revealedKey == c.key) revealedKey = null },
-                    onOpen = {
-                        revealedKey = null
-                        confirmSwipeChat = null
-                        onOpen(c)
-                    },
-                    onSwipeAction = { requestSwipeAction(c) },
-                )
+        if (!isArchivedView && statusFilter == StatusFilter.ALL) {
+            val pinnedChats = chats.filter { it.pinned }
+            val pendingChats = chats.filter { !it.pinned && (it.waiting || it.tone == "alert") }
+            val recentChats = chats.filter { !it.pinned && !it.waiting && it.tone != "alert" }
+            if (pinnedChats.isNotEmpty()) {
+                item(key = "sec_pinned") { HomeSectionLabel("置顶", Faint) }
+                addChatRows(pinnedChats)
             }
-            if (confirmSwipeChat?.key == c.key) {
-                item(key = "confirm:${c.key}") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 4.dp)
-                            .background(Color(0xFF2A1C16), RoundedCornerShape(14.dp))
-                            .border(1.dp, Amber, RoundedCornerShape(14.dp))
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Text(c.swipeAsk, color = Color.White, fontSize = 11.sp, textAlign = TextAlign.Center)
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                            CompactChip(
-                                onClick = { confirmSwipeChat = null },
-                                label = { Text("取消", maxLines = 1, fontSize = 11.sp) },
-                                colors = ChipDefaults.secondaryChipColors(),
-                                modifier = Modifier.weight(1f),
-                            )
-                            CompactChip(
-                                onClick = { performArchive(c, archived = true) },
-                                label = { Text("归档", maxLines = 1, fontSize = 11.sp) },
-                                colors = ChipDefaults.primaryChipColors(backgroundColor = Color(0xFFC94A38)),
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-                }
+            if (pendingChats.isNotEmpty()) {
+                item(key = "sec_pending") { HomeSectionLabel("待处理", Amber) }
+                addChatRows(pendingChats)
             }
+            if (recentChats.isNotEmpty()) {
+                item(key = "sec_recent") { HomeSectionLabel("最近", Faint) }
+                addChatRows(recentChats)
+            }
+        } else {
+            addChatRows(chats)
         }
         if (hasMoreChats) {
             item {
@@ -833,33 +901,167 @@ private fun ListScreen(
                 )
             }
         }
-        item(key = "sec_tools") { Section("工具", Faint) }
-        // #8: Stations & long-running background jobs status page
-        item(key = "status_btn") {
-            Chip(
-                onClick = onOpenStatus,
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("机器与任务状态", maxLines = 1) },
-                secondaryLabel = { Text("查看 Station / 后台任务", fontSize = 10.sp) },
-                colors = ChipDefaults.secondaryChipColors(),
+    }
+}
+
+@Composable
+private fun HomeSectionLabel(text: String, color: Color) {
+    Text(
+        text = text,
+        color = color,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 1.dp),
+    )
+}
+
+@Composable
+private fun GearIcon(tint: Color) {
+    Canvas(modifier = Modifier.size(16.dp)) {
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val ringR = size.minDimension * 0.29f
+        val innerR = size.minDimension * 0.36f
+        val outerR = size.minDimension * 0.48f
+        val strokeW = 1.8.dp.toPx()
+        drawCircle(
+            color = tint,
+            radius = ringR,
+            center = Offset(cx, cy),
+            style = Stroke(width = strokeW),
+        )
+        for (i in 0 until 8) {
+            val angle = i * (PI / 4.0)
+            val dx = cos(angle).toFloat()
+            val dy = sin(angle).toFloat()
+            drawLine(
+                color = tint,
+                start = Offset(cx + dx * innerR, cy + dy * innerR),
+                end = Offset(cx + dx * outerR, cy + dy * outerR),
+                strokeWidth = strokeW,
+                cap = StrokeCap.Round,
             )
         }
-        val curUpdate = updateState
-        item(key = "checkUpdate") {
-            UpdateActionButton(curUpdate, context)
+    }
+}
+
+private fun formatModelSummary(info: NewChatInfo?): String {
+    if (info == null || info.waiting) return "读取中…"
+    return listOfNotNull(
+        info.modelName.takeIf { it.isNotEmpty() },
+        info.effort.takeIf { it.isNotEmpty() },
+        if (info.showRuntime && info.runtime.isNotEmpty()) runtimeLabel(info.runtime) else null,
+    ).joinToString(" · ").ifEmpty { "默认模型" }
+}
+
+@Composable
+private fun SettingsScreen(
+    sub: String,
+    newChatInfo: NewChatInfo?,
+    onOpenStatus: () -> Unit,
+    onPickModel: (String) -> Unit,
+    onPickStation: () -> Unit,
+    onDone: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val updateState by Updates.state.collectAsState()
+    val station = newChatInfo?.station
+    val modelSubtitle = if (station != null) {
+        "${station.name} · ${formatModelSummary(newChatInfo)}"
+    } else if (newChatInfo == null) {
+        "读取中…"
+    } else {
+        "没有在线 Station"
+    }
+
+    Page {
+        item(key = "settings_hdr") { ListHeader { Text("设置", maxLines = 1) } }
+        item(key = "settings_status") {
+            SettingsRowCard(
+                title = "机器与任务状态",
+                subtitle = "查看 Station 与后台任务",
+                onClick = onOpenStatus,
+            )
         }
-        if (curUpdate is UpdateState.NeedPermission && curUpdate.settingsUnavailable) {
-            item(key = "bottom_upd_perm_cmd") {
+        item(key = "settings_update") {
+            UpdateActionButton(updateState, context)
+        }
+        if (updateState is UpdateState.NeedPermission && (updateState as UpdateState.NeedPermission).settingsUnavailable) {
+            item(key = "settings_upd_perm_cmd") {
                 Note("adb shell appops set fail.still.watch REQUEST_INSTALL_PACKAGES allow", Amber)
             }
         }
-        item {
+        item(key = "settings_model") {
+            SettingsRowCard(
+                title = "默认新建模型",
+                subtitle = modelSubtitle,
+                enabled = newChatInfo != null && !newChatInfo.waiting && (station != null || newChatInfo.stations.isNotEmpty()),
+                onClick = {
+                    if (station != null && !newChatInfo.presetModel) onPickModel(station.station)
+                    else onPickStation()
+                },
+            )
+        }
+        item(key = "settings_signout") {
             CompactChip(
-                onClick = { scope.launch { runCatching { Core.call("auth.signOut", JSONObject().put("account", sub)) }.onFailure { Log.w("sfwatch", "signOut: $it") } } },
+                onClick = {
+                    scope.launch {
+                        runCatching { Core.call("auth.signOut", JSONObject().put("account", sub)) }
+                            .onFailure { Log.w("sfwatch", "signOut: $it") }
+                    }
+                },
                 label = { Text("退出登录", fontSize = 12.sp) },
                 colors = ChipDefaults.childChipColors(contentColor = Faint),
             )
         }
+    }
+}
+
+@Composable
+private fun SettingsRowCard(
+    title: String,
+    subtitle: String,
+    subtitleColor: Color = Faint,
+    borderColor: Color = CardBorder,
+    bgColor: Color = CardBg,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(bgColor)
+            .border(1.dp, borderColor, RoundedCornerShape(18.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 13.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                title,
+                color = if (enabled) Color.White else Faint,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (subtitle.isNotEmpty()) {
+                Text(
+                    subtitle,
+                    color = subtitleColor,
+                    fontSize = 11.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Text("›", color = Color(0xFF6B7280), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -899,155 +1101,67 @@ private fun UpdateActionButton(state: UpdateState, context: android.content.Cont
     when (state) {
         UpdateState.Idle, UpdateState.Checking, UpdateState.UpToDate -> {
             val checking = state is UpdateState.Checking
-            CompactChip(
-                onClick = { if (!checking) Updates.checkNow(context) },
-                label = {
-                    val label = when (state) {
-                        UpdateState.Checking -> "正在检查更新…"
-                        UpdateState.UpToDate -> "v${BuildConfig.VERSION_NAME} · 已是最新"
-                        else -> "v${BuildConfig.VERSION_NAME} · 检查更新"
-                    }
-                    Text(label, fontSize = 11.sp)
+            SettingsRowCard(
+                title = "检查更新",
+                subtitle = when (state) {
+                    UpdateState.Checking -> "正在检查更新…"
+                    UpdateState.UpToDate -> "当前 v${BuildConfig.VERSION_NAME} · 已是最新"
+                    else -> "当前 v${BuildConfig.VERSION_NAME}"
                 },
-                colors = ChipDefaults.outlinedChipColors(contentColor = Faint),
-                border = ChipDefaults.outlinedChipBorder(borderColor = Line),
+                enabled = !checking,
+                onClick = { if (!checking) Updates.checkNow(context) },
             )
         }
-        is UpdateState.Available -> Chip(
+        is UpdateState.Available -> SettingsRowCard(
+            title = "发现新版本 v${state.release.versionName}",
+            subtitle = "点此原地下载 (${formatBytes(state.release.size)})",
+            subtitleColor = Color(0xFFF4976C),
+            borderColor = Orange.copy(alpha = 0.6f),
+            bgColor = Color(0xFF1E1917),
             onClick = { Updates.downloadNow(context) },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("发现新版本 v${state.release.versionName}", maxLines = 1, fontSize = 12.sp) },
-            secondaryLabel = { Text("点此下载 (${formatBytes(state.release.size)})", fontSize = 10.sp) },
-            colors = ChipDefaults.primaryChipColors(backgroundColor = Color(0xFF2B3A42)),
         )
-        is UpdateState.Downloading -> Chip(
+        is UpdateState.Downloading -> SettingsRowCard(
+            title = "正在下载 v${state.release.versionName} (${state.percent}%)",
+            subtitle = "下载完成后可直接点此安装",
+            subtitleColor = Color(0xFFF4976C),
+            borderColor = Orange.copy(alpha = 0.45f),
+            enabled = false,
             onClick = {},
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("正在下载 v${state.release.versionName} (${state.percent}%)", maxLines = 1, fontSize = 12.sp) },
-            secondaryLabel = { Text("下载完可直接点此安装", fontSize = 10.sp, color = Faint) },
-            colors = ChipDefaults.secondaryChipColors(),
         )
-        is UpdateState.Ready -> Chip(
+        is UpdateState.Ready -> {
+            val sub = state.release.notes.lineSequence().firstOrNull { it.isNotBlank() }?.trim() ?: "安装包已就绪，点此安装"
+            SettingsRowCard(
+                title = "更新到 v${state.release.versionName}",
+                subtitle = sub,
+                subtitleColor = Color(0xFF8BE2A2),
+                borderColor = Green.copy(alpha = 0.7f),
+                bgColor = Color(0xFF15241A),
+                onClick = { Updates.install(context) },
+            )
+        }
+        is UpdateState.NeedPermission -> SettingsRowCard(
+            title = "需要安装权限 · 点此重试",
+            subtitle = if (state.settingsUnavailable) "手表无设置页，需电脑执行一次 appops 赋权" else "请在系统页允许安装未知应用后返回",
+            subtitleColor = Amber,
+            borderColor = Amber.copy(alpha = 0.7f),
+            bgColor = PendingBg,
             onClick = { Updates.install(context) },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("更新到 v${state.release.versionName}", maxLines = 1, fontSize = 12.sp) },
-            secondaryLabel = {
-                val sub = state.release.notes.lineSequence().firstOrNull { it.isNotBlank() }?.trim() ?: "安装包已就绪，点此安装"
-                Text(sub, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 10.sp)
-            },
-            colors = ChipDefaults.primaryChipColors(backgroundColor = Color(0xFF2E6B3E)),
         )
-        is UpdateState.NeedPermission -> Chip(
+        is UpdateState.Installing -> SettingsRowCard(
+            title = "正在安装 v${state.release.versionName}…",
+            subtitle = "请确认系统弹窗；无响应点此重试",
             onClick = { Updates.install(context) },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("需要安装权限 · 点此重试", maxLines = 1, fontSize = 12.sp) },
-            secondaryLabel = {
-                Text(
-                    if (state.settingsUnavailable) "手表无设置页，需电脑执行一次 appops 赋权"
-                    else "请在系统页允许安装未知应用后返回",
-                    maxLines = 2,
-                    fontSize = 10.sp,
-                )
-            },
-            colors = ChipDefaults.primaryChipColors(backgroundColor = Color(0xFF6B4E1B)),
         )
-        is UpdateState.Installing -> Chip(
-            onClick = { Updates.install(context) },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("正在安装 v${state.release.versionName}…", maxLines = 1, fontSize = 12.sp) },
-            secondaryLabel = { Text("请确认系统弹窗；无响应点此重试", fontSize = 10.sp, color = Faint) },
-            colors = ChipDefaults.secondaryChipColors(),
-        )
-        is UpdateState.Error -> Chip(
+        is UpdateState.Error -> SettingsRowCard(
+            title = "更新出错 · 点此重试",
+            subtitle = state.message,
+            subtitleColor = Amber,
+            borderColor = Amber.copy(alpha = 0.6f),
             onClick = {
                 if (state.release != null) Updates.install(context)
                 else Updates.checkNow(context)
             },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("更新出错 · 点此重试", maxLines = 1, fontSize = 12.sp) },
-            secondaryLabel = { Text(state.message, maxLines = 3, overflow = TextOverflow.Ellipsis, fontSize = 10.sp, color = Amber) },
-            colors = ChipDefaults.secondaryChipColors(),
         )
-    }
-}
-
-private fun ScalingLazyListScope.updateBannerItems(state: UpdateState, context: android.content.Context, keyPrefix: String) {
-    when (state) {
-        is UpdateState.Available -> item(key = "${keyPrefix}upd_avail") {
-            Chip(
-                onClick = { Updates.downloadNow(context) },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("发现新版本 v${state.release.versionName}", maxLines = 1) },
-                secondaryLabel = { Text("点此下载 (${formatBytes(state.release.size)})", fontSize = 11.sp) },
-                colors = ChipDefaults.primaryChipColors(backgroundColor = Color(0xFF2B3A42)),
-            )
-        }
-        is UpdateState.Downloading -> item(key = "${keyPrefix}upd_dl") {
-            Chip(
-                onClick = {},
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("正在下载 v${state.release.versionName} (${state.percent}%)", maxLines = 1, fontSize = 12.sp) },
-                secondaryLabel = { Text("下载完可直接安装", fontSize = 11.sp, color = Faint) },
-                colors = ChipDefaults.secondaryChipColors(),
-            )
-        }
-        is UpdateState.Ready -> item(key = "${keyPrefix}upd_ready") {
-            Chip(
-                onClick = { Updates.install(context) },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("更新到 v${state.release.versionName}", maxLines = 1) },
-                secondaryLabel = {
-                    val sub = state.release.notes.lineSequence().firstOrNull { it.isNotBlank() }?.trim() ?: "安装包已就绪，点此安装"
-                    Text(sub, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp)
-                },
-                colors = ChipDefaults.primaryChipColors(backgroundColor = Color(0xFF2E6B3E)),
-            )
-        }
-        is UpdateState.NeedPermission -> {
-            item(key = "${keyPrefix}upd_perm") {
-                Chip(
-                    onClick = { Updates.install(context) },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("需要安装权限 · 点此重试", maxLines = 1, fontSize = 12.sp) },
-                    secondaryLabel = {
-                        Text(
-                            if (state.settingsUnavailable) "手表无设置页，需电脑执行一次 appops 赋权"
-                            else "请在系统页允许安装未知应用后返回",
-                            maxLines = 2,
-                            fontSize = 10.sp,
-                        )
-                    },
-                    colors = ChipDefaults.primaryChipColors(backgroundColor = Color(0xFF6B4E1B)),
-                )
-            }
-            if (state.settingsUnavailable) {
-                item(key = "${keyPrefix}upd_perm_cmd") {
-                    Note("adb shell appops set fail.still.watch REQUEST_INSTALL_PACKAGES allow", Amber)
-                }
-            }
-        }
-        is UpdateState.Installing -> item(key = "${keyPrefix}upd_inst") {
-            Chip(
-                onClick = { Updates.install(context) },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("正在安装 v${state.release.versionName}…", maxLines = 1, fontSize = 12.sp) },
-                secondaryLabel = { Text("请确认系统弹窗；无响应点此重试", fontSize = 10.sp, color = Faint) },
-                colors = ChipDefaults.secondaryChipColors(),
-            )
-        }
-        is UpdateState.Error -> item(key = "${keyPrefix}upd_err") {
-            Chip(
-                onClick = {
-                    if (state.release != null) Updates.install(context)
-                    else Updates.checkNow(context)
-                },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("更新出错 · 点此重试", maxLines = 1, fontSize = 12.sp) },
-                secondaryLabel = { Text(state.message, maxLines = 3, overflow = TextOverflow.Ellipsis, fontSize = 10.sp, color = Amber) },
-                colors = ChipDefaults.secondaryChipColors(),
-            )
-        }
-        else -> Unit
     }
 }
 
@@ -1074,7 +1188,7 @@ private fun SwipeableChatRow(
         if (!isRevealed && offsetX.value != 0f) offsetX.animateTo(0f)
     }
 
-    Box(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp))) {
+    Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp).clip(RoundedCornerShape(18.dp))) {
         if (canSwipe && (offsetX.value < -1f || isRevealed)) {
             val willAutoTrigger = offsetX.value <= -triggerPx
             val bgColor = when {
@@ -1162,44 +1276,91 @@ private fun SwipeableChatRow(
 
 @Composable
 private fun ChatChip(c: Chat, isScrolling: Boolean, onClick: () -> Unit) {
+    val isUrgent = c.waiting || c.tone == "alert"
     val dot = when {
         c.tone == "alert" -> Red
         c.waiting -> Amber
-        c.working -> Orange
+        c.working -> Blue
         c.unread -> Orange
         else -> null
     }
-    Chip(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        label = {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                if (dot != null) Box(Modifier.size(7.dp).background(dot, RoundedCornerShape(4.dp)))
-                val titleMod = Modifier
-                    .weight(1f)
-                    .padding(start = if (dot != null) 5.dp else 0.dp)
-                    .let { m ->
-                        if (!isScrolling) {
-                            m.basicMarquee(
-                                iterations = Int.MAX_VALUE,
-                                repeatDelayMillis = 2500,
-                                initialDelayMillis = 1200,
-                                velocity = 28.dp,
-                            )
-                        } else m
-                    }
-                Text(
-                    (if (c.pinned) "📌 " else "") + c.title,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = if (isScrolling) TextOverflow.Ellipsis else TextOverflow.Clip,
-                    modifier = titleMod,
+    val subColor = when {
+        c.tone == "alert" -> Red
+        c.waiting -> Color(0xFFF0B45B)
+        c.working -> Color(0xFF8AB8FA)
+        else -> Color(0xFF8C93A0)
+    }
+    val subtitle = when {
+        c.line.isNotEmpty() -> c.line.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+        c.working -> "处理中"
+        c.dayLabel.isNotEmpty() -> c.dayLabel
+        else -> ""
+    }
+    val bgColor = if (isUrgent) PendingBg else CardBg
+    val borderColor = if (c.tone == "alert") Red.copy(alpha = 0.45f) else if (c.waiting) Amber.copy(alpha = 0.42f) else CardBorder
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(bgColor)
+            .border(1.dp, borderColor, RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 13.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            if (dot != null) {
+                Box(
+                    Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(dot),
                 )
             }
-        },
-        secondaryLabel = { Text(c.line, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 11.sp) },
-        colors = ChipDefaults.secondaryChipColors(),
-    )
+            val titleMod = Modifier
+                .weight(1f)
+                .padding(start = if (dot != null) 6.dp else 0.dp)
+                .let { m ->
+                    if (!isScrolling) {
+                        m.basicMarquee(
+                            iterations = Int.MAX_VALUE,
+                            repeatDelayMillis = 2500,
+                            initialDelayMillis = 1200,
+                            velocity = 28.dp,
+                        )
+                    } else m
+                }
+            Text(
+                c.title,
+                color = if (c.settled && !isUrgent && !c.unread) Color(0xFFB6BCC7) else Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
+                overflow = if (isScrolling) TextOverflow.Ellipsis else TextOverflow.Clip,
+                modifier = titleMod,
+            )
+            if (c.pinned) {
+                Text(
+                    "置顶",
+                    color = Color(0xFF8C93A0),
+                    fontSize = 10.sp,
+                    modifier = Modifier.padding(start = 6.dp),
+                )
+            }
+        }
+        if (subtitle.isNotEmpty()) {
+            Text(
+                subtitle,
+                color = subColor,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = if (dot != null) 13.dp else 0.dp),
+            )
+        }
+    }
 }
 
 // --- one chat: the core's `chat` topic, what its agent is doing (`agentCard`), its card, quick replies ---
@@ -1916,17 +2077,6 @@ private fun NewChatScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var creating by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val speech = remember {
-        Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
-    }
-    val canSpeak = remember { speech.resolveActivity(context.packageManager) != null }
-    val listen = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
-        val said = r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-        if (!said.isNullOrBlank()) text = if (text.isEmpty()) said else "$text $said"
-    }
     fun start() {
         val st = info?.station ?: return
         if (creating) return
@@ -1968,47 +2118,26 @@ private fun NewChatScreen(
         info.autoStation -> "自动 · ${info.station.name}"
         else -> info.station.name
     }
-    val modelSummary = if (info == null || info.waiting) {
-        "读取中…"
-    } else {
-        listOfNotNull(
-            info.modelName.takeIf { it.isNotEmpty() },
-            if (info.showRuntime && info.runtime.isNotEmpty()) runtimeLabel(info.runtime) else null,
-            info.effort.takeIf { it.isNotEmpty() },
-        ).joinToString(" · ").ifEmpty { "默认模型" }
-    }
+    val modelSummary = formatModelSummary(info)
     Page {
         item { ListHeader { Text("新建对话", maxLines = 1) } }
         if (topicErr != null) item { Note(topicErr, Amber) }
         else if (info == null) item { CircularProgressIndicator() }
         if (info != null) {
-            item {
-                Chip(
-                    onClick = onPickStation,
-                    enabled = !creating && !info.presetStations && (info.stations.isNotEmpty() || info.autoPoolCount > 0),
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Station", maxLines = 1) },
-                    secondaryLabel = { Text(stationText, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp) },
-                    colors = ChipDefaults.secondaryChipColors(),
-                )
-            }
-            item {
-                Chip(
-                    onClick = { info.station?.let { onPickModel(it.station) } },
-                    enabled = !creating && info.station != null && !info.waiting && !info.presetModel,
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("模型与深度", maxLines = 1) },
-                    secondaryLabel = { Text(modelSummary, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp) },
-                    colors = ChipDefaults.secondaryChipColors(),
-                )
-            }
             if (info.problem.isNotEmpty()) item { Note(info.problem, Amber) }
-            item { Section("首条消息", Faint) }
-            item {
+            item(key = "new_input") {
                 Box(
-                    Modifier.fillMaxWidth().padding(horizontal = 6.dp).background(Bubble, RoundedCornerShape(12.dp)).padding(10.dp),
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(CardBg)
+                        .border(1.dp, Orange.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 12.dp, vertical = 11.dp),
                 ) {
-                    if (text.isEmpty()) Text("输入首条消息（可留空）", color = Faint, fontSize = 13.sp)
+                    if (text.isEmpty()) {
+                        Text("点此输入或用输入法语音（可留空）", color = Faint, fontSize = 12.5.sp)
+                    }
                     BasicTextField(
                         value = text,
                         onValueChange = { text = it },
@@ -2020,25 +2149,42 @@ private fun NewChatScreen(
                     )
                 }
             }
-            if (canSpeak) {
-                item {
-                    Chip(
-                        onClick = { listen.launch(speech) },
-                        enabled = !creating,
-                        label = { Text("语音输入") },
-                        colors = ChipDefaults.secondaryChipColors(),
-                        modifier = Modifier.fillMaxWidth(),
+            error?.let { item { Note(it, Amber) } }
+            item(key = "new_submit") {
+                val canStart = !creating && info.station != null && !info.waiting && info.problem.isEmpty()
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp)
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(if (canStart) Orange else Color(0xFF4A3126))
+                        .clickable(enabled = canStart, onClick = { start() }),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        if (creating) "创建中…" else if (text.isNotBlank()) "发送并新建" else "新建对话",
+                        color = if (canStart) Color.White else Color(0xFF9E8A80),
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
                     )
                 }
             }
-            error?.let { item { Note(it, Amber) } }
-            item {
-                Chip(
-                    onClick = { start() },
-                    enabled = !creating && info.station != null && !info.waiting && info.problem.isEmpty(),
-                    label = { Text(if (creating) "创建中…" else if (text.isNotBlank()) "发送并新建" else "新建对话") },
-                    colors = ChipDefaults.primaryChipColors(backgroundColor = Orange),
-                    modifier = Modifier.fillMaxWidth(),
+            item(key = "new_model_cfg") {
+                SettingsRowCard(
+                    title = "模型 · 深度 · 运行时",
+                    subtitle = modelSummary,
+                    enabled = !creating && info.station != null && !info.waiting && !info.presetModel,
+                    onClick = { info.station?.let { onPickModel(it.station) } },
+                )
+            }
+            item(key = "new_station_cfg") {
+                SettingsRowCard(
+                    title = "运行机器",
+                    subtitle = stationText,
+                    enabled = !creating && !info.presetStations && (info.stations.isNotEmpty() || info.autoPoolCount > 0),
+                    onClick = onPickStation,
                 )
             }
         }

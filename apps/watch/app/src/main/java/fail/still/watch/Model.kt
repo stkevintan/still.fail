@@ -116,6 +116,8 @@ data class Chat(
     val archived: Boolean = false,
     val swipeArchive: Boolean = false,
     val swipeAsk: String = "",
+    val dayLabel: String = "",
+    val settled: Boolean = false,
 ) {
     val key: String get() = if (thread > 0L) "$station/$thread" else "$station/$session"
     val waiting: Boolean get() = tone == "wait"
@@ -241,27 +243,32 @@ private fun JSONArray?.strings(): List<String> = if (this == null) emptyList() e
 /** The `chats` topic's rows (ChatsView: its days, pinned ones first), as they come. */
 fun chatsOf(value: Any?): List<Chat> {
     val v = value as? JSONObject ?: return emptyList()
-    return v.optJSONArray("days").objects().flatMap { it.optJSONArray("items").objects() }.mapNotNull { r ->
-        if (r.optBoolean("hidden")) return@mapNotNull null
-        val thread = r.optLong("thread", 0)
-        if (thread == 0L) return@mapNotNull null
-        val last = r.optJSONObject("last")
-        val line = r.str("stateText").ifEmpty { last?.str("preview").orEmpty() }.ifEmpty { last?.str("text").orEmpty() }
-        Chat(
-            station = r.str("station"),
-            thread = thread,
-            title = r.str("title").ifEmpty { "对话 $thread" },
-            line = plain(line),
-            tone = r.str("tone"),
-            unread = r.optBoolean("unread"),
-            pinned = r.optBoolean("pinned"),
-            stationName = r.str("stationName"),
-            project = r.str("project"),
-            session = r.str("session"),
-            archived = r.optBoolean("archived"),
-            swipeArchive = r.optBoolean("swipeArchive", true),
-            swipeAsk = r.str("swipeAsk"),
-        )
+    return v.optJSONArray("days").objects().flatMap { day ->
+        val dayLabel = day.str("label").takeIf { it != "已固定" }.orEmpty()
+        day.optJSONArray("items").objects().mapNotNull { r ->
+            if (r.optBoolean("hidden")) return@mapNotNull null
+            val thread = r.optLong("thread", 0)
+            if (thread == 0L) return@mapNotNull null
+            val last = r.optJSONObject("last")
+            val line = r.str("stateText").ifEmpty { last?.str("preview").orEmpty() }.ifEmpty { last?.str("text").orEmpty() }
+            Chat(
+                station = r.str("station"),
+                thread = thread,
+                title = r.str("title").ifEmpty { "对话 $thread" },
+                line = plain(line),
+                tone = r.str("tone"),
+                unread = r.optBoolean("unread"),
+                pinned = r.optBoolean("pinned"),
+                stationName = r.str("stationName"),
+                project = r.str("project"),
+                session = r.str("session"),
+                archived = r.optBoolean("archived"),
+                swipeArchive = r.optBoolean("swipeArchive", true),
+                swipeAsk = r.str("swipeAsk"),
+                dayLabel = dayLabel,
+                settled = r.optBoolean("settled"),
+            )
+        }
     }
 }
 

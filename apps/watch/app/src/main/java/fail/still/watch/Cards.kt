@@ -4,9 +4,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -14,6 +16,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -432,127 +435,123 @@ private fun ScalingLazyListScope.addApprovalCardItems(
         val pending = rig.status.isEmpty()
         val target = if (rig.deviceName.isNotEmpty()) "${rig.name} · ${rig.deviceName}" else rig.name
         val duration = formatDuration(rig.timeoutSeconds, rig.timeoutKind)
-        item(key = "$prefix:rig_hdr") { Section(if (pending) "设备/机器审批" else "审批：${rig.status}", Amber) }
-        item(key = "$prefix:rig_box") {
-            ApprovalSummaryBox(
-                title = target.ifEmpty { "借用机器" },
-                subtitle = rig.reason.ifEmpty { rig.why },
-                meta = if (duration.isNotEmpty()) "时长：$duration" else "",
-            )
+        val summary = rig.reason.ifEmpty { rig.why }.ifEmpty { "请求借用 ${target.ifEmpty { "机器" }}" }
+        val details = buildList {
+            if (target.isNotEmpty()) add("目标" to target)
+            if (duration.isNotEmpty()) add("时长" to duration)
+            if (rig.why.isNotEmpty() && rig.why != summary) add("说明" to rig.why)
+            if (rig.reason.length > 42) add("完整理由" to rig.reason)
         }
-        if (pending && rig.request.isNotEmpty()) {
-            item(key = "$prefix:rig_act") {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
-                    CompactChip(
-                        onClick = {
-                            val p = JSONObject()
-                                .put("station", station)
-                                .put("request", rig.request)
-                                .put("allow", true)
-                                .put("timeoutKind", rig.timeoutKind)
-                                .put("timeoutSeconds", rig.timeoutSeconds)
-                                .put("ask", JSONObject(rig.rawJson))
-                            onAct("允许借用", "rig.decide", p)
-                        },
-                        enabled = busy == null,
-                        label = { Text("允许", fontSize = 11.sp) },
-                        colors = ChipDefaults.primaryChipColors(backgroundColor = Amber, contentColor = Color.Black),
-                        modifier = Modifier.weight(1f),
-                    )
-                    CompactChip(
-                        onClick = {
-                            val p = JSONObject()
-                                .put("station", station)
-                                .put("request", rig.request)
-                                .put("allow", false)
-                                .put("ask", JSONObject(rig.rawJson))
-                            onAct("拒绝借用", "rig.decide", p)
-                        },
-                        enabled = busy == null,
-                        label = { Text("拒绝", fontSize = 11.sp) },
-                        colors = ChipDefaults.outlinedChipColors(contentColor = Red),
-                        border = ChipDefaults.outlinedChipBorder(borderColor = Red),
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
+        item(key = "$prefix:rig_card") {
+            CompactApprovalCard(
+                cardKey = "$prefix:rig",
+                badge = if (pending) "设备/机器审批" else "审批：${rig.status}",
+                pending = pending,
+                summary = if (target.isNotEmpty() && !summary.contains(target)) "$target：$summary" else summary,
+                hint = if (duration.isNotEmpty() && details.size <= 1) "时长：$duration" else "",
+                details = details,
+                detailToggleLabel = "查看详情",
+                command = "",
+                primaryLabel = if (pending && rig.request.isNotEmpty()) "允许" else null,
+                secondaryLabel = if (pending && rig.request.isNotEmpty()) "拒绝" else null,
+                busy = busy != null,
+                onPrimary = {
+                    val p = JSONObject()
+                        .put("station", station)
+                        .put("request", rig.request)
+                        .put("allow", true)
+                        .put("timeoutKind", rig.timeoutKind)
+                        .put("timeoutSeconds", rig.timeoutSeconds)
+                        .put("ask", JSONObject(rig.rawJson))
+                    onAct("允许借用", "rig.decide", p)
+                },
+                onSecondary = {
+                    val p = JSONObject()
+                        .put("station", station)
+                        .put("request", rig.request)
+                        .put("allow", false)
+                        .put("ask", JSONObject(rig.rawJson))
+                    onAct("拒绝借用", "rig.decide", p)
+                },
+            )
         }
         return
     }
 
     card.phoneAsk?.let { phone ->
         val pending = phone.status.isEmpty()
-        item(key = "$prefix:phone_hdr") { Section(if (pending) "手机调试审批" else "手机审批：${phone.status}", Amber) }
-        item(key = "$prefix:phone_box") {
-            ApprovalSummaryBox(
-                title = "请求连接手机 ADB",
-                subtitle = phone.reason,
-                meta = if (phone.lasts == "chat") "范围：本对话" else "范围：1 小时",
-            )
+        val scopeLabel = if (phone.lasts == "chat") "本对话" else "1 小时"
+        val summary = phone.reason.ifEmpty { "请求连接手机 ADB" }
+        val details = buildList {
+            add("授权范围" to scopeLabel)
+            if (phone.reason.length > 42) add("完整理由" to phone.reason)
         }
-        if (pending && phone.request.isNotEmpty()) {
-            item(key = "$prefix:phone_act") {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
-                    CompactChip(
-                        onClick = {
-                            val scopeVal = if (phone.lasts == "chat") "chat" else "hour"
-                            onAct(
-                                "允许连接",
-                                "adb.decide",
-                                JSONObject().put("station", station).put("request", phone.request).put("scope", scopeVal),
-                            )
-                        },
-                        enabled = busy == null,
-                        label = { Text("允许", fontSize = 11.sp) },
-                        colors = ChipDefaults.primaryChipColors(backgroundColor = Amber, contentColor = Color.Black),
-                        modifier = Modifier.weight(1f),
+        item(key = "$prefix:phone_card") {
+            CompactApprovalCard(
+                cardKey = "$prefix:phone",
+                badge = if (pending) "手机调试审批" else "手机审批：${phone.status}",
+                pending = pending,
+                summary = summary,
+                hint = "",
+                details = details,
+                detailToggleLabel = "查看详情",
+                command = "",
+                primaryLabel = if (pending && phone.request.isNotEmpty()) "允许" else null,
+                secondaryLabel = if (pending && phone.request.isNotEmpty()) "拒绝" else null,
+                busy = busy != null,
+                onPrimary = {
+                    val scopeVal = if (phone.lasts == "chat") "chat" else "hour"
+                    onAct(
+                        "允许连接",
+                        "adb.decide",
+                        JSONObject().put("station", station).put("request", phone.request).put("scope", scopeVal),
                     )
-                    CompactChip(
-                        onClick = {
-                            onAct(
-                                "拒绝连接",
-                                "adb.decide",
-                                JSONObject().put("station", station).put("request", phone.request),
-                            )
-                        },
-                        enabled = busy == null,
-                        label = { Text("拒绝", fontSize = 11.sp) },
-                        colors = ChipDefaults.outlinedChipColors(contentColor = Red),
-                        border = ChipDefaults.outlinedChipBorder(borderColor = Red),
-                        modifier = Modifier.weight(1f),
+                },
+                onSecondary = {
+                    onAct(
+                        "拒绝连接",
+                        "adb.decide",
+                        JSONObject().put("station", station).put("request", phone.request),
                     )
-                }
-            }
+                },
+            )
         }
         return
     }
 
     card.vaultAsk?.let { v ->
         val pending = v.status.isEmpty() && v.answer != "decided"
-        item(key = "$prefix:vault_hdr") { Section(if (pending) "密钥库审批" else "密钥：${v.status.ifEmpty { "已处理" }}", Amber) }
-        item(key = "$prefix:vault_box") {
-            ApprovalSummaryBox(
-                title = v.name.ifEmpty { "密钥请求" },
-                subtitle = listOf(v.reason, v.command).filter { it.isNotEmpty() }.joinToString("\n"),
-                meta = v.howText.ifEmpty { if (pending) "请在手机/电脑客户端批准" else "" },
-            )
+        val label = v.name.ifEmpty { "密钥请求" }
+        val summary = v.reason.ifEmpty { "请求使用密钥「$label」" }
+        val details = buildList {
+            add("密钥" to label)
+            if (v.mode.isNotEmpty()) add("方式" to v.mode)
+            if (v.howText.isNotEmpty()) add("说明" to v.howText)
+            if (v.reason.length > 42) add("完整理由" to v.reason)
         }
-        if (pending && v.request.isNotEmpty() && workspace.isNotEmpty()) {
-            item(key = "$prefix:vault_deny") {
-                CompactChip(
-                    onClick = {
-                        onAct(
-                            "拒绝密钥",
-                            "vault.deny",
-                            JSONObject().put("workspace", workspace).put("request", v.request),
-                        )
-                    },
-                    enabled = busy == null,
-                    label = { Text("拒绝请求", fontSize = 11.sp) },
-                    colors = ChipDefaults.outlinedChipColors(contentColor = Red),
-                    border = ChipDefaults.outlinedChipBorder(borderColor = Red),
-                )
-            }
+        item(key = "$prefix:vault_card") {
+            CompactApprovalCard(
+                cardKey = "$prefix:vault",
+                badge = if (pending) "密钥库审批" else "密钥：${v.status.ifEmpty { "已处理" }}",
+                pending = pending,
+                summary = summary,
+                hint = if (pending) "批准需在手机/电脑端完成" else "",
+                details = details,
+                detailToggleLabel = if (v.command.isNotEmpty()) "查看详情（命令与方式）" else "查看详情",
+                command = v.command,
+                primaryLabel = null,
+                secondaryLabel = if (pending && v.request.isNotEmpty() && workspace.isNotEmpty()) "拒绝请求" else null,
+                secondaryDestructive = true,
+                busy = busy != null,
+                onPrimary = {},
+                onSecondary = {
+                    onAct(
+                        "拒绝密钥",
+                        "vault.deny",
+                        JSONObject().put("workspace", workspace).put("request", v.request),
+                    )
+                },
+            )
         }
         return
     }
@@ -560,108 +559,260 @@ private fun ScalingLazyListScope.addApprovalCardItems(
     card.passwordAsk?.let { p ->
         val pending = p.status.isEmpty() && p.answer != "decided"
         val label = p.query.ifEmpty { p.uri }.ifEmpty { "密码库请求" }
-        item(key = "$prefix:pw_hdr") { Section(if (pending) "密码管理器审批" else "密码：${p.status.ifEmpty { "已处理" }}", Amber) }
-        item(key = "$prefix:pw_box") {
-            ApprovalSummaryBox(
-                title = label,
-                subtitle = listOf(p.reason, p.command).filter { it.isNotEmpty() }.joinToString("\n"),
-                meta = p.howText.ifEmpty { if (pending) "请在手机/电脑客户端批准" else "" },
-            )
+        val summary = p.reason.ifEmpty { "请求使用「$label」" }
+        val details = buildList {
+            add("条目" to label)
+            if (p.uri.isNotEmpty() && p.uri != label) add("地址" to p.uri)
+            if (p.howText.isNotEmpty()) add("说明" to p.howText)
+            if (p.reason.length > 42) add("完整理由" to p.reason)
         }
-        if (pending && p.request.isNotEmpty() && workspace.isNotEmpty()) {
-            item(key = "$prefix:pw_deny") {
-                CompactChip(
-                    onClick = {
-                        onAct(
-                            "拒绝密码请求",
-                            "password.deny",
-                            JSONObject().put("workspace", workspace).put("request", p.request),
-                        )
-                    },
-                    enabled = busy == null,
-                    label = { Text("拒绝请求", fontSize = 11.sp) },
-                    colors = ChipDefaults.outlinedChipColors(contentColor = Red),
-                    border = ChipDefaults.outlinedChipBorder(borderColor = Red),
-                )
-            }
+        item(key = "$prefix:pw_card") {
+            CompactApprovalCard(
+                cardKey = "$prefix:pw",
+                badge = if (pending) "密码管理器审批" else "密码：${p.status.ifEmpty { "已处理" }}",
+                pending = pending,
+                summary = summary,
+                hint = if (pending) "批准需在手机/电脑端完成" else "",
+                details = details,
+                detailToggleLabel = if (p.command.isNotEmpty()) "查看详情（命令与条目）" else "查看详情",
+                command = p.command,
+                primaryLabel = null,
+                secondaryLabel = if (pending && p.request.isNotEmpty() && workspace.isNotEmpty()) "拒绝请求" else null,
+                secondaryDestructive = true,
+                busy = busy != null,
+                onPrimary = {},
+                onSecondary = {
+                    onAct(
+                        "拒绝密码请求",
+                        "password.deny",
+                        JSONObject().put("workspace", workspace).put("request", p.request),
+                    )
+                },
+            )
         }
         return
     }
 
     card.signInAsk?.let { s ->
         val pending = s.status.isEmpty()
-        item(key = "$prefix:si_hdr") { Section(if (pending) "网站登录请求" else "登录：${s.status}", Amber) }
-        item(key = "$prefix:si_box") {
-            ApprovalSummaryBox(
-                title = s.site.ifEmpty { "浏览器登录" },
-                subtitle = s.reason,
-                meta = if (pending) "请在手机/电脑客户端完成登录" else "",
-            )
+        val site = s.site.ifEmpty { "浏览器登录" }
+        val summary = s.reason.ifEmpty { "请求登录 $site" }
+        val details = buildList {
+            if (s.site.isNotEmpty()) add("站点" to s.site)
+            if (s.reason.length > 42) add("完整理由" to s.reason)
         }
-        if (pending && s.id.isNotEmpty()) {
-            item(key = "$prefix:si_deny") {
-                CompactChip(
-                    onClick = {
-                        onAct(
-                            "拒绝登录",
-                            "signin.deny",
-                            JSONObject().put("station", station).put("id", s.id),
-                        )
-                    },
-                    enabled = busy == null,
-                    label = { Text("拒绝请求", fontSize = 11.sp) },
-                    colors = ChipDefaults.outlinedChipColors(contentColor = Red),
-                    border = ChipDefaults.outlinedChipBorder(borderColor = Red),
-                )
-            }
+        item(key = "$prefix:si_card") {
+            CompactApprovalCard(
+                cardKey = "$prefix:si",
+                badge = if (pending) "网站登录请求" else "登录：${s.status}",
+                pending = pending,
+                summary = summary,
+                hint = if (pending) "请在手机/电脑端完成登录" else "",
+                details = details,
+                detailToggleLabel = "查看详情",
+                command = "",
+                primaryLabel = null,
+                secondaryLabel = if (pending && s.id.isNotEmpty()) "拒绝请求" else null,
+                secondaryDestructive = true,
+                busy = busy != null,
+                onPrimary = {},
+                onSecondary = {
+                    onAct(
+                        "拒绝登录",
+                        "signin.deny",
+                        JSONObject().put("station", station).put("id", s.id),
+                    )
+                },
+            )
         }
         return
     }
 
     if (card.loginId.isNotEmpty()) {
-        item(key = "$prefix:login_hdr") { Section("命令行登录", Amber) }
-        item(key = "$prefix:login_box") {
-            ApprovalSummaryBox(
-                title = "需要浏览器授权登录",
-                subtitle = "请在手机或电脑客户端打开该卡片完成登录。",
-                meta = "",
+        item(key = "$prefix:login_card") {
+            CompactApprovalCard(
+                cardKey = "$prefix:login",
+                badge = "命令行登录",
+                pending = true,
+                summary = "需要浏览器授权登录",
+                hint = "请在手机或电脑客户端打开该卡片完成登录",
+                details = emptyList(),
+                detailToggleLabel = "",
+                command = "",
+                primaryLabel = null,
+                secondaryLabel = if (allowDismiss && effectiveThread > 0L) "暂时忽略" else null,
+                busy = busy != null,
+                onPrimary = {},
+                onSecondary = {
+                    onAct(
+                        "忽略卡片",
+                        "decision.dismiss",
+                        JSONObject().put("station", station).put("thread", effectiveThread).put("seq", card.seq),
+                    )
+                },
             )
-        }
-        if (allowDismiss && effectiveThread > 0L) {
-            item(key = "$prefix:login_dismiss") {
-                CompactChip(
-                    onClick = {
-                        onAct(
-                            "忽略卡片",
-                            "decision.dismiss",
-                            JSONObject().put("station", station).put("thread", effectiveThread).put("seq", card.seq),
-                        )
-                    },
-                    enabled = busy == null,
-                    label = { Text("暂时忽略", fontSize = 11.sp) },
-                    colors = ChipDefaults.childChipColors(contentColor = Faint),
-                )
-            }
         }
     }
 }
 
 @Composable
-private fun ApprovalSummaryBox(title: String, subtitle: String, meta: String) {
+private fun CompactApprovalCard(
+    cardKey: String,
+    badge: String,
+    pending: Boolean,
+    summary: String,
+    hint: String,
+    details: List<Pair<String, String>>,
+    detailToggleLabel: String,
+    command: String,
+    primaryLabel: String?,
+    secondaryLabel: String?,
+    secondaryDestructive: Boolean = false,
+    busy: Boolean,
+    onPrimary: () -> Unit,
+    onSecondary: () -> Unit,
+) {
+    var expanded by remember(cardKey) { mutableStateOf(false) }
+    val hasDetails = details.isNotEmpty() || command.isNotEmpty()
+    val cardBg = if (pending) PendingBg else CardBg
+    val borderColor = if (pending) Amber.copy(alpha = 0.52f) else CardBorder
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 4.dp)
-            .background(Bubble, RoundedCornerShape(12.dp))
-            .border(1.dp, Amber.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .clip(RoundedCornerShape(18.dp))
+            .background(cardBg)
+            .border(1.dp, borderColor, RoundedCornerShape(18.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
-        Text(title, fontSize = 12.sp, color = Amber, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        if (subtitle.isNotEmpty()) {
-            Text(subtitle, fontSize = 11.sp, color = Color.White, maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
+        Text(
+            badge,
+            fontSize = 11.sp,
+            color = if (pending) Amber else Faint,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            summary,
+            fontSize = 13.sp,
+            lineHeight = 17.sp,
+            color = Color.White,
+            fontWeight = FontWeight.Medium,
+            maxLines = if (expanded) 12 else 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (hint.isNotEmpty()) {
+            Text(
+                hint,
+                fontSize = 10.5.sp,
+                color = Faint,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
-        if (meta.isNotEmpty()) {
-            Text(meta, fontSize = 10.sp, color = Faint, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
+        if (hasDetails && detailToggleLabel.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color(0xFF232732))
+                    .border(1.dp, Color(0xFF333947), RoundedCornerShape(999.dp))
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    if (expanded) "收起详情 ▴" else "$detailToggleLabel ▾",
+                    fontSize = 11.sp,
+                    color = Color(0xFFB5BDCB),
+                    maxLines = 1,
+                )
+            }
+        }
+        if (expanded && hasDetails) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF101217))
+                    .border(1.dp, Color(0xFF252A36), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 9.dp, vertical = 7.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                for ((k, v) in details) {
+                    Text(
+                        "$k：$v",
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        color = Color(0xFFD5DAE2),
+                    )
+                }
+                if (command.isNotEmpty()) {
+                    Text(
+                        command,
+                        fontSize = 10.5.sp,
+                        lineHeight = 14.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = Color(0xFFE6EDF3),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(CodeBg)
+                            .padding(horizontal = 7.dp, vertical = 5.dp),
+                    )
+                }
+            }
+        }
+        if (primaryLabel != null || secondaryLabel != null) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 1.dp),
+            ) {
+                if (secondaryLabel != null) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(if (secondaryDestructive) Color(0xFF2B1C1B) else Color(0xFF242833))
+                            .border(
+                                1.dp,
+                                if (secondaryDestructive) Red.copy(alpha = 0.55f) else Color(0xFF343A48),
+                                RoundedCornerShape(18.dp),
+                            )
+                            .clickable(enabled = !busy, onClick = onSecondary),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            secondaryLabel,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (secondaryDestructive) Red else Color(0xFFD5DAE2),
+                            maxLines = 1,
+                        )
+                    }
+                }
+                if (primaryLabel != null) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Orange)
+                            .clickable(enabled = !busy, onClick = onPrimary),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            primaryLabel,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
         }
     }
 }
