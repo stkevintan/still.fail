@@ -12,6 +12,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 class CoreError(val code: String, message: String) : IOException(message)
@@ -35,6 +36,11 @@ object Core {
     private val authReady = CompletableDeferred<Unit>()
     private val AUTH_EXEMPT = setOf("auth.begin", "auth.complete", "auth.password", "auth.device.begin", "auth.device.poll", "auth.device.cancel")
     @Volatile private var started = false
+    private val booting = AtomicBoolean(false)
+    private val _ready = MutableStateFlow(false)
+    val ready: StateFlow<Boolean> get() = _ready
+    private val _bootError = MutableStateFlow<String?>(null)
+    val bootError: StateFlow<String?> get() = _bootError
 
     class Topic internal constructor(val id: Long) {
         internal val flow = MutableStateFlow<Any?>(null)
@@ -52,10 +58,38 @@ object Core {
     @JvmStatic private external fun start(script: ByteArray, dir: String, cloud: String, beta: Boolean): Boolean
     @JvmStatic private external fun send(json: ByteArray)
 
+    /** Boot the native core off the main thread so cold-start UI renders immediately. */
+    fun startAsync(context: Context, onReady: (() -> Unit)? = null) {
+        if (started) {
+            _ready.value = true
+            onReady?.invoke()
+            return
+        }
+        val app = context.applicationContext
+        if (!booting.compareAndSet(false, true)) return
+        _bootError.value = null
+        Thread({
+            try {
+                ensure(app)
+                onReady?.invoke()
+            } catch (t: Throwable) {
+                Log.e(TAG, "async core boot failed", t)
+                _bootError.value = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+                booting.set(false)
+            }
+        }, "sfwatch-boot").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
     /** The core running, once a process: its bytecode from the APK's assets, its files in the app's own. */
     @Synchronized
     fun ensure(context: Context) {
-        if (started) return
+        if (started) {
+            _ready.value = true
+            return
+        }
         // Hermes answers String's normalize, Intl and the rest in Java, through fbjni (as dev.mbui.CoreHost sets it up)
         if (!NativeLoader.isInitialized()) NativeLoader.init(SystemDelegate())
         System.loadLibrary("fbjni")
@@ -65,6 +99,8 @@ object Core {
         val dir = java.io.File(c.filesDir, "core").apply { mkdirs() }
         if (!start(script, dir.absolutePath, "https://app.still.fail", false)) throw IOException("the core did not start")
         started = true
+        _bootError.value = null
+        _ready.value = true
         // what this device is, for the names it is known by (prefs.ts device: an Android app)
         val device = JSONObject()
             .put("app", "android")
@@ -150,6 +186,7 @@ object Core {
 
     /** A call whose answer no one waits on. */
     fun fire(name: String, params: JSONObject = JSONObject()) {
+        if (!started) return
         val msg = JSONObject().put("id", next.getAndIncrement()).put("call", name).put("params", params)
         callAuth(name, params)?.let { msg.put("auth", it) }
         send(msg)

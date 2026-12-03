@@ -15,8 +15,8 @@ android {
         // the core's engine is built for (scripts/native.sh).
         minSdk = 29
         targetSdk = 35
-        versionCode = 22
-        versionName = "0.7.1"
+        versionCode = 23
+        versionName = "0.7.2"
         buildConfigField("String", "UPDATE_URL", "\"https://watch.divcat.net/latest.json\"")
         // the ABIs scripts/native.sh built the engine for: armeabi-v7a (OPPO's watches), -Pabis=x86_64 for an emulator
         val abis = (project.findProperty("abis") as String?)?.split(",") ?: listOf("armeabi-v7a")

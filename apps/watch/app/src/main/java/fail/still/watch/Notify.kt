@@ -35,9 +35,8 @@ class WatchApp : Application() {
             },
         )
         nm.deleteNotificationChannel("live_watch")
-        Core.ensure(this)
-        Notify.follow(this)
         Updates.init(this)
+        Core.startAsync(this) { Notify.follow(this) }
     }
 }
 

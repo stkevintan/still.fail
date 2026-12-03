@@ -157,20 +157,104 @@ internal fun followState(topic: JSONObject?): Pair<Any?, String?> {
 internal fun follow(topic: JSONObject?): Any? = followState(topic).first
 
 class MainActivity : ComponentActivity() {
+    @Volatile private var activityVisible = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
-        Core.ensure(this)
+        Core.startAsync(this) { Notify.follow(this) }
         Notify.schedule(this)
         setContent {
             MaterialTheme {
-                val accounts = follow(JSONObject().put("topic", "accounts")) as? JSONArray
-                when {
-                    accounts == null -> Page { item { CircularProgressIndicator() } }
-                    accounts.length() == 0 -> LoginScreen()
-                    else -> Signed(accounts.getJSONObject(0).optString("sub"))
+                val coreReady by Core.ready.collectAsState()
+                val bootError by Core.bootError.collectAsState()
+                var splashVisible by remember { mutableStateOf(!BootSplashState.played) }
+                var splashKey by remember { mutableStateOf(0) }
+                var sawLoggedOut by remember { mutableStateOf(false) }
+                var loginReady by remember { mutableStateOf(false) }
+                var signedReady by remember { mutableStateOf(false) }
+                var signedCanSkip by remember { mutableStateOf(false) }
+                var signedHint by remember { mutableStateOf("正在读取工作区…") }
+
+                val accounts = if (coreReady) {
+                    follow(JSONObject().put("topic", "accounts")) as? JSONArray
+                } else {
+                    null
+                }
+                val accountCount = accounts?.length()
+
+                LaunchedEffect(accountCount) {
+                    when {
+                        accountCount == 0 -> {
+                            sawLoggedOut = true
+                        }
+                        accountCount != null && accountCount > 0 && sawLoggedOut -> {
+                            // Fresh sign-in: play the brand loading splash while workspaces + initial chat list load
+                            sawLoggedOut = false
+                            signedReady = false
+                            signedCanSkip = false
+                            signedHint = "正在读取工作区…"
+                            splashKey += 1
+                            splashVisible = true
+                        }
+                    }
+                }
+
+                LaunchedEffect(coreReady) {
+                    if (coreReady && activityVisible) {
+                        Core.fire("client.wake", JSONObject().put("away", 60_000).put("network", true).put("retry", false))
+                        Core.fire("client.focus", JSONObject().put("visible", true).put("focused", true))
+                    }
+                }
+
+                val bootReady = when {
+                    !coreReady || accountCount == null -> false
+                    accountCount == 0 -> loginReady
+                    else -> signedReady
+                }
+                val bootCanSkip = when {
+                    !coreReady || accountCount == null -> false
+                    accountCount == 0 -> true
+                    else -> signedCanSkip
+                }
+                val statusHint = when {
+                    !coreReady -> "正在启动核心…"
+                    accountCount == null -> "正在读取账号…"
+                    accountCount == 0 -> "正在准备登录…"
+                    else -> signedHint
+                }
+
+                Box(Modifier.fillMaxSize().background(Color.Black)) {
+                    when {
+                        !coreReady || accounts == null -> {
+                            if (!splashVisible) Page { item { CircularProgressIndicator() } }
+                        }
+                        accounts.length() == 0 -> LoginScreen(onReady = { loginReady = it })
+                        else -> Signed(
+                            sub = accounts.getJSONObject(0).optString("sub"),
+                            splashActive = splashVisible,
+                            onBootState = { ready, canSkip, hint ->
+                                signedReady = ready
+                                signedCanSkip = canSkip
+                                signedHint = hint
+                            },
+                        )
+                    }
+
+                    if (splashVisible) {
+                        key(splashKey) {
+                            BrandBootSplash(
+                                ready = bootReady,
+                                canSkip = bootCanSkip,
+                                statusHint = statusHint,
+                                bootError = bootError,
+                                onRetry = { Core.startAsync(this@MainActivity) { Notify.follow(this@MainActivity) } },
+                                onFinished = { splashVisible = false },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -178,6 +262,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        activityVisible = true
         // back in view: its links looked at again (the core's wake: a watch's network sleeps with it)
         Core.fire("client.wake", JSONObject().put("away", 60_000).put("network", true).put("retry", false))
         Core.fire("client.focus", JSONObject().put("visible", true).put("focused", true))
@@ -185,13 +270,27 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        activityVisible = false
         super.onPause()
         Core.fire("client.focus", JSONObject().put("visible", false).put("focused", false))
     }
 }
 
+private fun chatsRowCount(value: JSONObject?): Int {
+    val days = value?.optJSONArray("days") ?: return 0
+    var count = 0
+    for (i in 0 until days.length()) {
+        count += days.optJSONObject(i)?.optJSONArray("items")?.length() ?: 0
+    }
+    return count
+}
+
 @Composable
-private fun Signed(sub: String) {
+private fun Signed(
+    sub: String,
+    splashActive: Boolean = false,
+    onBootState: (ready: Boolean, canSkip: Boolean, hint: String) -> Unit = { _, _, _ -> },
+) {
     var screen by remember { mutableStateOf<Screen>(Screen.List) }
     var selectedWsId by remember { mutableStateOf("") }
     val workspaces = follow(JSONObject().put("topic", "workspaces")) as? JSONArray
@@ -204,8 +303,17 @@ private fun Signed(sub: String) {
     }
     val wsCount = wsList.size
     val currentWs = wsList.firstOrNull { it.first == selectedWsId } ?: wsList.firstOrNull()
+    val wsLoaded = mine != null && mine.optBoolean("loaded")
+    val hasWs = currentWs != null
+    LaunchedEffect(hasWs, wsLoaded) {
+        if (!hasWs) {
+            onBootState(wsLoaded, wsLoaded, if (wsLoaded) "这个账号还没有 workspace" else "正在读取工作区…")
+        }
+    }
     if (currentWs == null) {
-        Page { item { CircularProgressIndicator() }; item { Note(if (mine != null && mine.optBoolean("loaded")) "这个账号还没有 workspace" else "正在读取 workspace…") } }
+        if (!splashActive) {
+            Page { item { CircularProgressIndicator() }; item { Note(if (wsLoaded) "这个账号还没有 workspace" else "正在读取工作区…") } }
+        }
         return
     }
     val (workspaceId, workspaceName) = currentWs
@@ -230,6 +338,21 @@ private fun Signed(sub: String) {
             }
         }
         val chatsState = followState(chatsTopic)
+        val chatsObj = chatsState.first as? JSONObject
+        val chatsErr = chatsState.second
+        val chatsLoading = chatsObj == null || chatsObj.optBoolean("loading", false)
+        val hasChatRows = chatsRowCount(chatsObj) > 0
+        val chatsReady = chatsErr != null || (chatsObj != null && (hasChatRows || !chatsLoading))
+        val chatsHint = when {
+            chatsObj == null -> "正在加载对话列表…"
+            else -> chatsObj.optJSONObject("trouble")?.optString("text")?.takeIf { it.isNotEmpty() }
+                ?: chatsObj.optString("syncing").takeIf { it.isNotEmpty() }
+                ?: chatsObj.optString("note").takeIf { it.isNotEmpty() }
+                ?: "正在加载对话列表…"
+        }
+        LaunchedEffect(workspaceId, chatsReady, chatsHint) {
+            onBootState(chatsReady, true, chatsHint)
+        }
         val listState = rememberScalingLazyListState(initialCenterItemIndex = 0, initialCenterItemScrollOffset = 0)
         val renderList: @Composable (Boolean) -> Unit = { active ->
             ListScreen(
@@ -523,10 +646,12 @@ internal fun Note(text: String, color: Color = Color.LightGray) {
 // --- sign-in: the core's device login (auth.device.*), a QR scanned with a phone signed in to still.fail ---
 
 @Composable
-private fun LoginScreen() {
+private fun LoginScreen(onReady: (Boolean) -> Unit = {}) {
     var qr by remember { mutableStateOf<Bitmap?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var attempt by remember { mutableStateOf(0) }
+    val loginVisualReady = qr != null || error != null
+    LaunchedEffect(loginVisualReady) { onReady(loginVisualReady) }
     LaunchedEffect(attempt) {
         error = null
         qr = null
@@ -868,22 +993,28 @@ private fun ListScreen(
                 }
             }
         }
+        val chatsLoading = !isArchivedView && !hasFilter && (value as? JSONObject)?.optBoolean("loading", false) == true
         if (topicErr != null) item { Note(topicErr, Amber) }
         else if (value == null) item { CircularProgressIndicator() }
         (value as? JSONObject)?.optJSONObject("trouble")?.optString("text")?.takeIf { it.isNotEmpty() }?.let { item { Note(it, Amber) } }
         archiveData?.note?.takeIf { it.isNotEmpty() }?.let { item(key = "archive_note") { Note(it, Amber) } }
         swipeErr?.let { item(key = "swipe_err") { Note(it, Amber) } }
         if (value != null && chats.isEmpty()) {
-            val emptyHint = if (isArchivedView) "没有已归档的对话" else if (hasFilter) "当前筛选下没有对话" else "没有对话"
-            item { Note(emptyHint) }
-            if (hasFilter) {
-                item(key = "filter_empty_reset") {
-                    CompactChip(
-                        onClick = onResetFilter,
-                        label = { Text("重置筛选", fontSize = 11.sp) },
-                        colors = ChipDefaults.outlinedChipColors(contentColor = Faint),
-                        border = ChipDefaults.outlinedChipBorder(borderColor = Line),
-                    )
+            if (chatsLoading) {
+                item { CircularProgressIndicator() }
+                item { Note("正在加载对话列表…") }
+            } else {
+                val emptyHint = if (isArchivedView) "没有已归档的对话" else if (hasFilter) "当前筛选下没有对话" else "没有对话"
+                item { Note(emptyHint) }
+                if (hasFilter) {
+                    item(key = "filter_empty_reset") {
+                        CompactChip(
+                            onClick = onResetFilter,
+                            label = { Text("重置筛选", fontSize = 11.sp) },
+                            colors = ChipDefaults.outlinedChipColors(contentColor = Faint),
+                            border = ChipDefaults.outlinedChipBorder(borderColor = Line),
+                        )
+                    }
                 }
             }
         }

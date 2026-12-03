@@ -18,7 +18,7 @@
         android:roundIcon="@mipmap/ic_launcher"
         android:label="still.fail"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
+        android:theme="@style/Theme.StillFail.Watch">
 
         <meta-data android:name="com.google.android.wearable.standalone" android:value="true" />
 
