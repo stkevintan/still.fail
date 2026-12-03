@@ -680,16 +680,16 @@ private fun CompactApprovalCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp)
-            .clip(RoundedCornerShape(18.dp))
+            .padding(horizontal = 2.dp)
+            .clip(RoundedCornerShape(14.dp))
             .background(cardBg)
-            .border(1.dp, borderColor, RoundedCornerShape(18.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(7.dp),
+            .border(1.dp, borderColor, RoundedCornerShape(14.dp))
+            .padding(horizontal = 11.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Text(
             badge,
-            fontSize = 11.sp,
+            fontSize = 10.sp,
             color = if (pending) Amber else Faint,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
@@ -697,8 +697,8 @@ private fun CompactApprovalCard(
         )
         Text(
             summary,
-            fontSize = 13.sp,
-            lineHeight = 17.sp,
+            fontSize = 12.sp,
+            lineHeight = 15.5.sp,
             color = Color.White,
             fontWeight = FontWeight.Medium,
             maxLines = if (expanded) 12 else 2,
@@ -707,7 +707,7 @@ private fun CompactApprovalCard(
         if (hint.isNotEmpty()) {
             Text(
                 hint,
-                fontSize = 10.5.sp,
+                fontSize = 9.5.sp,
                 color = Faint,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -720,11 +720,11 @@ private fun CompactApprovalCard(
                     .background(Color(0xFF232732))
                     .border(1.dp, Color(0xFF333947), RoundedCornerShape(999.dp))
                     .clickable { expanded = !expanded }
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                    .padding(horizontal = 9.dp, vertical = 3.dp),
             ) {
                 Text(
                     if (expanded) "收起详情 ▴" else "$detailToggleLabel ▾",
-                    fontSize = 11.sp,
+                    fontSize = 10.sp,
                     color = Color(0xFFB5BDCB),
                     maxLines = 1,
                 )
@@ -766,27 +766,27 @@ private fun CompactApprovalCard(
         }
         if (primaryLabel != null || secondaryLabel != null) {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.fillMaxWidth().padding(top = 1.dp),
             ) {
                 if (secondaryLabel != null) {
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(36.dp)
-                            .clip(RoundedCornerShape(18.dp))
+                            .height(31.dp)
+                            .clip(RoundedCornerShape(16.dp))
                             .background(if (secondaryDestructive) Color(0xFF2B1C1B) else Color(0xFF242833))
                             .border(
                                 1.dp,
                                 if (secondaryDestructive) Red.copy(alpha = 0.55f) else Color(0xFF343A48),
-                                RoundedCornerShape(18.dp),
+                                RoundedCornerShape(16.dp),
                             )
                             .clickable(enabled = !busy, onClick = onSecondary),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             secondaryLabel,
-                            fontSize = 12.5.sp,
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.Medium,
                             color = if (secondaryDestructive) Red else Color(0xFFD5DAE2),
                             maxLines = 1,
@@ -797,15 +797,15 @@ private fun CompactApprovalCard(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(36.dp)
-                            .clip(RoundedCornerShape(18.dp))
+                            .height(31.dp)
+                            .clip(RoundedCornerShape(16.dp))
                             .background(Orange)
                             .clickable(enabled = !busy, onClick = onPrimary),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             primaryLabel,
-                            fontSize = 12.5.sp,
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Color.White,
                             maxLines = 1,

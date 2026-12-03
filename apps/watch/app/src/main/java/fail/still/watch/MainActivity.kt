@@ -26,6 +26,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -56,6 +57,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
@@ -82,7 +84,10 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import androidx.wear.compose.foundation.rememberSwipeToDismissBoxState
+import androidx.wear.compose.foundation.lazy.AutoCenteringParams
 import androidx.wear.compose.foundation.lazy.ScalingLazyColumn
+import androidx.wear.compose.foundation.lazy.ScalingLazyColumnDefaults
+import androidx.wear.compose.foundation.lazy.ScalingLazyListAnchorType
 import androidx.wear.compose.foundation.lazy.ScalingLazyListScope
 import androidx.wear.compose.foundation.lazy.ScalingLazyListState
 import androidx.wear.compose.foundation.lazy.rememberScalingLazyListState
@@ -225,7 +230,7 @@ private fun Signed(sub: String) {
             }
         }
         val chatsState = followState(chatsTopic)
-        val listState = rememberScalingLazyListState()
+        val listState = rememberScalingLazyListState(initialCenterItemIndex = 0, initialCenterItemScrollOffset = 0)
         val renderList: @Composable (Boolean) -> Unit = { active ->
             ListScreen(
                 workspace = workspaceId,
@@ -471,19 +476,42 @@ private fun Signed(sub: String) {
 }
 
 @Composable
-internal fun Page(state: ScalingLazyListState = rememberScalingLazyListState(), content: ScalingLazyListScope.() -> Unit) {
+internal fun Page(
+    state: ScalingLazyListState = rememberScalingLazyListState(),
+    topAligned: Boolean = false,
+    content: ScalingLazyListScope.() -> Unit,
+) {
     Scaffold(
         modifier = Modifier.background(Color.Black),
         timeText = { TimeText() },
         positionIndicator = { PositionIndicator(scalingLazyListState = state) },
     ) {
-        ScalingLazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            state = state,
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            content = content,
-        )
+        if (topAligned) {
+            ScalingLazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                state = state,
+                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 19.dp, bottom = 44.dp),
+                autoCentering = null,
+                anchorType = ScalingLazyListAnchorType.ItemStart,
+                scalingParams = ScalingLazyColumnDefaults.scalingParams(
+                    edgeScale = 0.90f,
+                    edgeAlpha = 0.78f,
+                    minTransitionArea = 0.16f,
+                    maxTransitionArea = 0.24f,
+                ),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                content = content,
+            )
+        } else {
+            ScalingLazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                state = state,
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                content = content,
+            )
+        }
     }
 }
 
@@ -704,38 +732,42 @@ private fun ListScreen(
             }
         }
     }
-    Page(listState) {
+    Page(listState, topAligned = true) {
         item(key = "ws_header") {
             val title = name.ifEmpty { "still.fail" }
-            if (wsCount > 1) {
-                CompactChip(
-                    onClick = onOpenWorkspaces,
-                    label = {
-                        Text(
-                            "$title ▾",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    },
-                    colors = ChipDefaults.childChipColors(contentColor = Color.White),
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .let { m -> if (wsCount > 1) m.clickable(onClick = onOpenWorkspaces) else m }
+                    .padding(horizontal = 8.dp, vertical = 1.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    title,
+                    color = Color.White,
+                    fontSize = 11.5.sp,
+                    lineHeight = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-            } else {
-                ListHeader { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                if (wsCount > 1) {
+                    Text("▾", color = Color(0xFF8B93A1), fontSize = 9.5.sp, lineHeight = 12.sp)
+                }
             }
         }
         item(key = "new_and_filter_row") {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 1.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(29.dp)
                         .clip(CircleShape)
-                        .background(if (hasUpdateBadge) Color(0x26E06B2E) else Color(0xFF17191F))
+                        .background(if (hasUpdateBadge) Color(0x2AE06B2E) else Color(0xFF17191F))
                         .border(1.dp, if (hasUpdateBadge) Orange else Color(0xFF2C303B), CircleShape)
                         .clickable(onClick = onOpenSettings),
                     contentAlignment = Alignment.Center,
@@ -745,8 +777,8 @@ private fun ListScreen(
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(top = 6.dp, end = 6.dp)
-                                .size(6.dp)
+                                .padding(top = 4.dp, end = 4.dp)
+                                .size(5.dp)
                                 .clip(CircleShape)
                                 .background(Orange),
                         )
@@ -755,16 +787,17 @@ private fun ListScreen(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(38.dp)
-                        .clip(RoundedCornerShape(19.dp))
-                        .background(Orange)
+                        .height(29.dp)
+                        .clip(RoundedCornerShape(14.5.dp))
+                        .background(Brush.verticalGradient(listOf(Color(0xFFDC6F3A), Color(0xFFC45828))))
                         .clickable(onClick = onNewChat),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         "＋ 新建对话",
                         color = Color.White,
-                        fontSize = 13.sp,
+                        fontSize = 11.sp,
+                        lineHeight = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -772,15 +805,15 @@ private fun ListScreen(
                 }
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(29.dp)
                         .clip(CircleShape)
-                        .background(if (hasFilter) Color(0x26E06B2E) else Color(0xFF17191F))
+                        .background(if (hasFilter) Color(0x2AE06B2E) else Color(0xFF17191F))
                         .border(1.dp, if (hasFilter) Orange else Color(0xFF2C303B), CircleShape)
                         .clickable(onClick = onOpenFilter),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Canvas(modifier = Modifier.size(15.dp)) {
-                        val stroke = 2.dp.toPx()
+                    Canvas(modifier = Modifier.size(12.dp)) {
+                        val stroke = 1.6.dp.toPx()
                         val tint = if (hasFilter) Color(0xFFF48A52) else Color(0xFFD1D5DB)
                         val w = size.width
                         val h = size.height
@@ -792,8 +825,8 @@ private fun ListScreen(
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(top = 6.dp, end = 6.dp)
-                                .size(6.dp)
+                                .padding(top = 4.dp, end = 4.dp)
+                                .size(5.dp)
                                 .clip(CircleShape)
                                 .background(Orange),
                         )
@@ -909,23 +942,24 @@ private fun HomeSectionLabel(text: String, color: Color) {
     Text(
         text = text,
         color = color,
-        fontSize = 11.sp,
+        fontSize = 9.5.sp,
+        lineHeight = 11.sp,
         fontWeight = FontWeight.SemiBold,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 1.dp),
+            .padding(start = 6.dp, end = 6.dp, top = 2.dp, bottom = 0.dp),
     )
 }
 
 @Composable
 private fun GearIcon(tint: Color) {
-    Canvas(modifier = Modifier.size(16.dp)) {
+    Canvas(modifier = Modifier.size(13.dp)) {
         val cx = size.width / 2f
         val cy = size.height / 2f
-        val ringR = size.minDimension * 0.29f
+        val ringR = size.minDimension * 0.28f
         val innerR = size.minDimension * 0.36f
         val outerR = size.minDimension * 0.48f
-        val strokeW = 1.8.dp.toPx()
+        val strokeW = 1.6.dp.toPx()
         drawCircle(
             color = tint,
             radius = ringR,
@@ -977,14 +1011,18 @@ private fun SettingsScreen(
         "没有在线 Station"
     }
 
-    Page {
-        item(key = "settings_hdr") { ListHeader { Text("设置", maxLines = 1) } }
+    Page(state = rememberScalingLazyListState(initialCenterItemIndex = 0, initialCenterItemScrollOffset = 0), topAligned = true) {
+        item(key = "settings_hdr") {
+            Text("设置", color = Color(0xFFE5E7EB), fontSize = 11.5.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(vertical = 1.dp))
+        }
         item(key = "settings_status") {
-            SettingsRowCard(
-                title = "机器与任务状态",
-                subtitle = "查看 Station 与后台任务",
-                onClick = onOpenStatus,
-            )
+            Box(Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
+                SettingsRowCard(
+                    title = "机器与任务状态",
+                    subtitle = "查看 Station 与后台任务",
+                    onClick = onOpenStatus,
+                )
+            }
         }
         item(key = "settings_update") {
             UpdateActionButton(updateState, context)
@@ -1013,7 +1051,7 @@ private fun SettingsScreen(
                             .onFailure { Log.w("sfwatch", "signOut: $it") }
                     }
                 },
-                label = { Text("退出登录", fontSize = 12.sp) },
+                label = { Text("退出登录", fontSize = 11.sp) },
                 colors = ChipDefaults.childChipColors(contentColor = Faint),
             )
         }
@@ -1033,20 +1071,20 @@ private fun SettingsRowCard(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp)
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(13.dp))
             .background(bgColor)
-            .border(1.dp, borderColor, RoundedCornerShape(18.dp))
+            .border(1.dp, borderColor, RoundedCornerShape(13.dp))
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 13.dp, vertical = 10.dp),
+            .padding(horizontal = 10.dp, vertical = 6.5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.5.dp)) {
             Text(
                 title,
                 color = if (enabled) Color.White else Faint,
-                fontSize = 13.sp,
+                fontSize = 11.5.sp,
+                lineHeight = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1055,13 +1093,14 @@ private fun SettingsRowCard(
                 Text(
                     subtitle,
                     color = subtitleColor,
-                    fontSize = 11.sp,
+                    fontSize = 9.5.sp,
+                    lineHeight = 12.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
         }
-        Text("›", color = Color(0xFF6B7280), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Text("›", color = Color(0xFF6B7280), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -1179,16 +1218,16 @@ private fun SwipeableChatRow(
     val canSwipe = c.swipeArchive || c.archived
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val revealPx = with(density) { 74.dp.toPx() }
-    val triggerPx = with(density) { 126.dp.toPx() }
-    val maxDragPx = with(density) { 160.dp.toPx() }
+    val revealPx = with(density) { 64.dp.toPx() }
+    val triggerPx = with(density) { 108.dp.toPx() }
+    val maxDragPx = with(density) { 140.dp.toPx() }
     val offsetX = remember(c.key) { Animatable(0f) }
 
     LaunchedEffect(isRevealed) {
         if (!isRevealed && offsetX.value != 0f) offsetX.animateTo(0f)
     }
 
-    Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp).clip(RoundedCornerShape(18.dp))) {
+    Box(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))) {
         if (canSwipe && (offsetX.value < -1f || isRevealed)) {
             val willAutoTrigger = offsetX.value <= -triggerPx
             val bgColor = when {
@@ -1296,45 +1335,50 @@ private fun ChatChip(c: Chat, isScrolling: Boolean, onClick: () -> Unit) {
         c.dayLabel.isNotEmpty() -> c.dayLabel
         else -> ""
     }
-    val bgColor = if (isUrgent) PendingBg else CardBg
+    val bgBrush = if (isUrgent) {
+        Brush.verticalGradient(listOf(Color(0xFF1E1A16), Color(0xFF171514)))
+    } else {
+        Brush.verticalGradient(listOf(CardBg, CardBg))
+    }
     val borderColor = if (c.tone == "alert") Red.copy(alpha = 0.45f) else if (c.waiting) Amber.copy(alpha = 0.42f) else CardBorder
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(bgColor)
-            .border(1.dp, borderColor, RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(13.dp))
+            .background(bgBrush)
+            .border(1.dp, borderColor, RoundedCornerShape(13.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 13.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(1.5.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             if (dot != null) {
                 Box(
                     Modifier
-                        .size(7.dp)
+                        .size(5.dp)
                         .clip(CircleShape)
                         .background(dot),
                 )
             }
             val titleMod = Modifier
                 .weight(1f)
-                .padding(start = if (dot != null) 6.dp else 0.dp)
+                .padding(start = if (dot != null) 5.dp else 0.dp)
                 .let { m ->
                     if (!isScrolling) {
                         m.basicMarquee(
                             iterations = Int.MAX_VALUE,
                             repeatDelayMillis = 2500,
                             initialDelayMillis = 1200,
-                            velocity = 28.dp,
+                            velocity = 26.dp,
                         )
                     } else m
                 }
             Text(
                 c.title,
-                color = if (c.settled && !isUrgent && !c.unread) Color(0xFFB6BCC7) else Color.White,
-                fontSize = 14.sp,
+                color = if (c.settled && !isUrgent && !c.unread) Color(0xFFB6BCC7) else Color(0xFFF9FAFB),
+                fontSize = 11.5.sp,
+                lineHeight = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 softWrap = false,
@@ -1345,8 +1389,9 @@ private fun ChatChip(c: Chat, isScrolling: Boolean, onClick: () -> Unit) {
                 Text(
                     "置顶",
                     color = Color(0xFF8C93A0),
-                    fontSize = 10.sp,
-                    modifier = Modifier.padding(start = 6.dp),
+                    fontSize = 9.sp,
+                    lineHeight = 11.sp,
+                    modifier = Modifier.padding(start = 5.dp),
                 )
             }
         }
@@ -1354,10 +1399,11 @@ private fun ChatChip(c: Chat, isScrolling: Boolean, onClick: () -> Unit) {
             Text(
                 subtitle,
                 color = subColor,
-                fontSize = 11.5.sp,
+                fontSize = 9.5.sp,
+                lineHeight = 12.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = if (dot != null) 13.dp else 0.dp),
+                modifier = Modifier.padding(start = if (dot != null) 10.dp else 0.dp),
             )
         }
     }
@@ -2119,8 +2165,8 @@ private fun NewChatScreen(
         else -> info.station.name
     }
     val modelSummary = formatModelSummary(info)
-    Page {
-        item { ListHeader { Text("新建对话", maxLines = 1) } }
+    Page(state = rememberScalingLazyListState(initialCenterItemIndex = 0, initialCenterItemScrollOffset = 0), topAligned = true) {
+        item { Text("新建对话", color = Color(0xFFE5E7EB), fontSize = 11.5.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(vertical = 1.dp)) }
         if (topicErr != null) item { Note(topicErr, Amber) }
         else if (info == null) item { CircularProgressIndicator() }
         if (info != null) {
@@ -2129,19 +2175,19 @@ private fun NewChatScreen(
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 4.dp)
-                        .clip(RoundedCornerShape(16.dp))
+                        .padding(horizontal = 6.dp)
+                        .clip(RoundedCornerShape(13.dp))
                         .background(CardBg)
-                        .border(1.dp, Orange.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
-                        .padding(horizontal = 12.dp, vertical = 11.dp),
+                        .border(1.dp, Orange.copy(alpha = 0.5f), RoundedCornerShape(13.dp))
+                        .padding(horizontal = 10.dp, vertical = 7.5.dp),
                 ) {
                     if (text.isEmpty()) {
-                        Text("点此输入或用输入法语音（可留空）", color = Faint, fontSize = 12.5.sp)
+                        Text("点此输入或用输入法语音（可留空）", color = Faint, fontSize = 10.5.sp, lineHeight = 13.sp)
                     }
                     BasicTextField(
                         value = text,
                         onValueChange = { text = it },
-                        textStyle = TextStyle(color = Color.White, fontSize = 14.sp),
+                        textStyle = TextStyle(color = Color.White, fontSize = 11.5.sp),
                         cursorBrush = SolidColor(Orange),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                         keyboardActions = KeyboardActions(onSend = { start() }),
@@ -2155,17 +2201,20 @@ private fun NewChatScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 4.dp)
-                        .height(40.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(if (canStart) Orange else Color(0xFF4A3126))
+                        .height(30.dp)
+                        .clip(RoundedCornerShape(15.dp))
+                        .background(
+                            if (canStart) Brush.verticalGradient(listOf(Color(0xFFDC6F3A), Color(0xFFC45828)))
+                            else Brush.verticalGradient(listOf(Color(0xFF4A3126), Color(0xFF4A3126))),
+                        )
                         .clickable(enabled = canStart, onClick = { start() }),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         if (creating) "创建中…" else if (text.isNotBlank()) "发送并新建" else "新建对话",
                         color = if (canStart) Color.White else Color(0xFF9E8A80),
-                        fontSize = 13.5.sp,
+                        fontSize = 11.sp,
+                        lineHeight = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                     )
