@@ -400,7 +400,7 @@ internal fun BrandBootSplash(
                 Spacer(Modifier.height(6.dp))
                 CompactChip(
                     onClick = onRetry,
-                    label = { Text("重试", fontSize = 11.sp) },
+                    label = { Text(s(R.string.retry), fontSize = 11.sp) },
                 )
             }
         }

@@ -27,9 +27,10 @@ import java.util.concurrent.TimeUnit
 class WatchApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        L10n.init(this)
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
-            NotificationChannel(Notify.CHANNEL, "对话", NotificationManager.IMPORTANCE_HIGH).apply {
+            NotificationChannel(Notify.CHANNEL, s(R.string.notify_channel_chats), NotificationManager.IMPORTANCE_HIGH).apply {
                 enableVibration(true)
                 vibrationPattern = longArrayOf(0, 180, 120, 180)
             },
@@ -37,6 +38,13 @@ class WatchApp : Application() {
         nm.deleteNotificationChannel("live_watch")
         Updates.init(this)
         Core.startAsync(this) { Notify.follow(this) }
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (L10n.refreshSystemLocale(this)) {
+            Core.sendDeviceInfo()
+        }
     }
 }
 
@@ -100,17 +108,29 @@ object Notify {
         runCatching { NotificationManagerCompat.from(context).notify(n.optString("tag"), 1, notice) }
     }
 
+    fun updateChannelName(context: Context) {
+        runCatching {
+            val nm = context.getSystemService(NotificationManager::class.java) ?: return
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL, s(R.string.notify_channel_chats), NotificationManager.IMPORTANCE_HIGH).apply {
+                    enableVibration(true)
+                    vibrationPattern = longArrayOf(0, 180, 120, 180)
+                },
+            )
+        }
+    }
+
     fun showUpdateDone(context: Context, versionName: String) {
         val open = PendingIntent.getActivity(
             context, "update_done".hashCode(),
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val body = "still.fail 已更新到 v$versionName，点此打开"
+        val body = s(R.string.notify_update_done_body, versionName)
         val notice = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(0xFFE5704A.toInt())
-            .setContentTitle("更新完成")
+            .setContentTitle(s(R.string.notify_update_done_title))
             .setContentText(body)
             .setContentIntent(open)
             .setAutoCancel(true)

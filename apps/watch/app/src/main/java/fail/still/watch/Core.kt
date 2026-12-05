@@ -102,6 +102,12 @@ object Core {
         _bootError.value = null
         _ready.value = true
         // what this device is, for the names it is known by (prefs.ts device: an Android app)
+        sendDeviceInfo()
+        L10n.syncToCore()
+    }
+
+    fun sendDeviceInfo() {
+        if (!started) return
         val device = JSONObject()
             .put("app", "android")
             .put("build", "0.1.${BuildConfig.VERSION_CODE}")

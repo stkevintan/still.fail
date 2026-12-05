@@ -77,7 +77,7 @@ internal fun EntryBlocksContent(seq: Long, blocks: List<TextBlock>, fallbackText
             }
         }
         Text(
-            "展开全文（共 $totalProseChars 字）",
+            s(R.string.expand_prose, totalProseChars),
             fontSize = 11.sp,
             color = Orange,
             fontWeight = FontWeight.Medium,
@@ -101,7 +101,7 @@ internal fun EntryBlocksContent(seq: Long, blocks: List<TextBlock>, fallbackText
         }
         if (hasLongProse) {
             Text(
-                "收起全文",
+                s(R.string.collapse_prose),
                 fontSize = 11.sp,
                 color = Faint,
                 modifier = Modifier
@@ -122,7 +122,7 @@ private fun CollapsibleProse(key: String, text: String) {
     Text(shown, fontSize = 13.sp, color = Color.White)
     if (isLong) {
         Text(
-            if (expanded) "收起全文" else "展开全文（共 ${text.length} 字）",
+            if (expanded) s(R.string.collapse_prose) else s(R.string.expand_prose, text.length),
             fontSize = 11.sp,
             color = if (expanded) Faint else Orange,
             fontWeight = FontWeight.Medium,
@@ -136,7 +136,7 @@ private fun CollapsibleProse(key: String, text: String) {
 @Composable
 private fun CollapsibleCodeBlock(seq: Long, idx: Int, block: TextBlock.Code) {
     var expanded by remember(seq, idx) { mutableStateOf(false) }
-    val langTag = block.lang.ifEmpty { "代码" }
+    val langTag = block.lang.ifEmpty { s(R.string.code_default_lang) }
     Column(
         modifier = Modifier
             .padding(top = 5.dp)
@@ -148,8 +148,8 @@ private fun CollapsibleCodeBlock(seq: Long, idx: Int, block: TextBlock.Code) {
             .padding(horizontal = 8.dp, vertical = 6.dp),
     ) {
         Text(
-            if (expanded) "</> $langTag · ${block.lineCount} 行 · 点此收起"
-            else "</> $langTag · ${block.lineCount} 行 · 点此展开",
+            if (expanded) s(R.string.code_collapse, langTag, block.lineCount)
+            else s(R.string.code_expand, langTag, block.lineCount),
             fontSize = 10.sp,
             color = if (expanded) Orange else Amber,
             fontWeight = FontWeight.Medium,
@@ -192,10 +192,10 @@ internal fun OutboxBubble(
 ) {
     val failed = item.state == "failed"
     val statusText = when {
-        failed -> "发送失败"
+        failed -> s(R.string.outbox_failed)
         item.waits.isNotEmpty() -> item.waits
-        item.state == "sent" -> "已送达，同步中…"
-        else -> "发送中…"
+        item.state == "sent" -> s(R.string.outbox_sent_syncing)
+        else -> s(R.string.sending_dots)
     }
     val statusColor = when {
         failed -> Red
@@ -215,7 +215,7 @@ internal fun OutboxBubble(
             .padding(horizontal = 10.dp, vertical = 6.dp),
     ) {
         Text(
-            "我 · $statusText",
+            s(R.string.outbox_me, statusText),
             fontSize = 10.sp,
             color = statusColor,
             fontWeight = FontWeight.Medium,
@@ -249,7 +249,7 @@ internal fun OutboxBubble(
         }
         if (item.unsure && failed) {
             Text(
-                "请求超时，对方可能已收到，请重试确认",
+                s(R.string.outbox_timeout_hint),
                 fontSize = 10.sp,
                 color = Faint,
                 modifier = Modifier.padding(top = 2.dp),
@@ -264,7 +264,7 @@ internal fun OutboxBubble(
                     CompactChip(
                         onClick = onRetry,
                         enabled = !busy,
-                        label = { Text("重试", fontSize = 11.sp) },
+                        label = { Text(s(R.string.retry), fontSize = 11.sp) },
                         colors = ChipDefaults.primaryChipColors(backgroundColor = Orange),
                         modifier = Modifier.weight(1f),
                     )
@@ -273,7 +273,7 @@ internal fun OutboxBubble(
                     CompactChip(
                         onClick = onDiscard,
                         enabled = !busy,
-                        label = { Text("取消", fontSize = 11.sp) },
+                        label = { Text(s(R.string.cancel), fontSize = 11.sp) },
                         colors = ChipDefaults.outlinedChipColors(contentColor = Color.White),
                         border = ChipDefaults.outlinedChipBorder(borderColor = Line),
                         modifier = Modifier.weight(1f),
@@ -308,7 +308,7 @@ internal fun ScalingLazyListScope.addDecisionAndAskItems(
                 onAct = onAct,
             )
             card.options.isNotEmpty() -> {
-                item(key = "sec_opt") { Section(card.assigneeText.ifEmpty { "等你选择" }, Amber) }
+                item(key = "sec_opt") { Section(card.assigneeText.ifEmpty { s(R.string.decision_choose) }, Amber) }
                 for ((idx, o) in card.options.sortedBy { it.recommended }.withIndex()) {
                     item(key = "opt:${card.seq}:$idx") {
                         val callName = if (o.closes) "decision.close" else "decision.answer"
@@ -341,29 +341,29 @@ internal fun ScalingLazyListScope.addDecisionAndAskItems(
                     CompactChip(
                         onClick = {
                             onAct(
-                                "忽略卡片",
+                                s(R.string.act_dismiss_card),
                                 "decision.dismiss",
                                 JSONObject().put("station", station).put("thread", effectiveThread).put("seq", card.seq),
                             )
                         },
                         enabled = busy == null,
-                        label = { Text("暂时忽略", fontSize = 11.sp) },
+                        label = { Text(s(R.string.decision_dismiss), fontSize = 11.sp) },
                         colors = ChipDefaults.childChipColors(contentColor = Faint),
                     )
                 }
             }
             card.type == "text" -> {
-                item(key = "sec_txt") { Section(card.assigneeText.ifEmpty { "等你输入" }, Amber) }
+                item(key = "sec_txt") { Section(card.assigneeText.ifEmpty { s(R.string.decision_input) }, Amber) }
                 item(key = "txt_reply:${card.seq}") {
                     Chip(
                         onClick = { onReplyCard(card.seq, card.placeholder) },
                         enabled = busy == null,
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("填写回答…", maxLines = 1) },
+                        label = { Text(s(R.string.decision_fill_reply), maxLines = 1) },
                         secondaryLabel = if (card.placeholder.isNotEmpty()) {
                             { Text(card.placeholder, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 11.sp) }
                         } else {
-                            { Text("回答卡片问题", fontSize = 11.sp) }
+                            { Text(s(R.string.decision_answer_card), fontSize = 11.sp) }
                         },
                         colors = ChipDefaults.primaryChipColors(
                             backgroundColor = Amber,
@@ -376,13 +376,13 @@ internal fun ScalingLazyListScope.addDecisionAndAskItems(
                     CompactChip(
                         onClick = {
                             onAct(
-                                "忽略卡片",
+                                s(R.string.act_dismiss_card),
                                 "decision.dismiss",
                                 JSONObject().put("station", station).put("thread", effectiveThread).put("seq", card.seq),
                             )
                         },
                         enabled = busy == null,
-                        label = { Text("暂时忽略", fontSize = 11.sp) },
+                        label = { Text(s(R.string.decision_dismiss), fontSize = 11.sp) },
                         colors = ChipDefaults.childChipColors(contentColor = Faint),
                     )
                 }
@@ -393,13 +393,13 @@ internal fun ScalingLazyListScope.addDecisionAndAskItems(
             CompactChip(
                 onClick = {
                     onAct(
-                        "忽略提醒",
+                        s(R.string.act_dismiss_reminder),
                         "decision.dismiss",
                         JSONObject().put("station", station).put("thread", effectiveThread).put("seq", opened.stateAsk),
                     )
                 },
                 enabled = busy == null,
-                label = { Text("忽略「需处理」提醒", fontSize = 11.sp) },
+                label = { Text(s(R.string.decision_dismiss_need), fontSize = 11.sp) },
                 colors = ChipDefaults.outlinedChipColors(contentColor = Faint),
                 border = ChipDefaults.outlinedChipBorder(borderColor = Line),
             )
@@ -435,25 +435,25 @@ private fun ScalingLazyListScope.addApprovalCardItems(
         val pending = rig.status.isEmpty()
         val target = if (rig.deviceName.isNotEmpty()) "${rig.name} · ${rig.deviceName}" else rig.name
         val duration = formatDuration(rig.timeoutSeconds, rig.timeoutKind)
-        val summary = rig.reason.ifEmpty { rig.why }.ifEmpty { "请求借用 ${target.ifEmpty { "机器" }}" }
+        val summary = rig.reason.ifEmpty { rig.why }.ifEmpty { s(R.string.rig_fallback_summary, target.ifEmpty { s(R.string.rig_fallback_target) }) }
         val details = buildList {
-            if (target.isNotEmpty()) add("目标" to target)
-            if (duration.isNotEmpty()) add("时长" to duration)
-            if (rig.why.isNotEmpty() && rig.why != summary) add("说明" to rig.why)
-            if (rig.reason.length > 42) add("完整理由" to rig.reason)
+            if (target.isNotEmpty()) add(s(R.string.rig_target) to target)
+            if (duration.isNotEmpty()) add(s(R.string.rig_duration) to duration)
+            if (rig.why.isNotEmpty() && rig.why != summary) add(s(R.string.card_note) to rig.why)
+            if (rig.reason.length > 42) add(s(R.string.card_full_reason) to rig.reason)
         }
         item(key = "$prefix:rig_card") {
             CompactApprovalCard(
                 cardKey = "$prefix:rig",
-                badge = if (pending) "设备/机器审批" else "审批：${rig.status}",
+                badge = if (pending) s(R.string.rig_badge_pending) else s(R.string.rig_badge_done, rig.status),
                 pending = pending,
-                summary = if (target.isNotEmpty() && !summary.contains(target)) "$target：$summary" else summary,
-                hint = if (duration.isNotEmpty() && details.size <= 1) "时长：$duration" else "",
+                summary = if (target.isNotEmpty() && !summary.contains(target)) s(R.string.rig_summary_fmt, target, summary) else summary,
+                hint = if (duration.isNotEmpty() && details.size <= 1) s(R.string.rig_duration_hint, duration) else "",
                 details = details,
-                detailToggleLabel = "查看详情",
+                detailToggleLabel = s(R.string.card_detail_toggle),
                 command = "",
-                primaryLabel = if (pending && rig.request.isNotEmpty()) "允许" else null,
-                secondaryLabel = if (pending && rig.request.isNotEmpty()) "拒绝" else null,
+                primaryLabel = if (pending && rig.request.isNotEmpty()) s(R.string.card_allow) else null,
+                secondaryLabel = if (pending && rig.request.isNotEmpty()) s(R.string.card_deny) else null,
                 busy = busy != null,
                 onPrimary = {
                     val p = JSONObject()
@@ -463,7 +463,7 @@ private fun ScalingLazyListScope.addApprovalCardItems(
                         .put("timeoutKind", rig.timeoutKind)
                         .put("timeoutSeconds", rig.timeoutSeconds)
                         .put("ask", JSONObject(rig.rawJson))
-                    onAct("允许借用", "rig.decide", p)
+                    onAct(s(R.string.act_rig_allow), "rig.decide", p)
                 },
                 onSecondary = {
                     val p = JSONObject()
@@ -471,7 +471,7 @@ private fun ScalingLazyListScope.addApprovalCardItems(
                         .put("request", rig.request)
                         .put("allow", false)
                         .put("ask", JSONObject(rig.rawJson))
-                    onAct("拒绝借用", "rig.decide", p)
+                    onAct(s(R.string.act_rig_deny), "rig.decide", p)
                 },
             )
         }
@@ -480,36 +480,36 @@ private fun ScalingLazyListScope.addApprovalCardItems(
 
     card.phoneAsk?.let { phone ->
         val pending = phone.status.isEmpty()
-        val scopeLabel = if (phone.lasts == "chat") "本对话" else "1 小时"
-        val summary = phone.reason.ifEmpty { "请求连接手机 ADB" }
+        val scopeLabel = if (phone.lasts == "chat") s(R.string.phone_scope_chat) else s(R.string.phone_scope_hour)
+        val summary = phone.reason.ifEmpty { s(R.string.phone_fallback_summary) }
         val details = buildList {
-            add("授权范围" to scopeLabel)
-            if (phone.reason.length > 42) add("完整理由" to phone.reason)
+            add(s(R.string.phone_scope_label) to scopeLabel)
+            if (phone.reason.length > 42) add(s(R.string.card_full_reason) to phone.reason)
         }
         item(key = "$prefix:phone_card") {
             CompactApprovalCard(
                 cardKey = "$prefix:phone",
-                badge = if (pending) "手机调试审批" else "手机审批：${phone.status}",
+                badge = if (pending) s(R.string.phone_badge_pending) else s(R.string.phone_badge_done, phone.status),
                 pending = pending,
                 summary = summary,
                 hint = "",
                 details = details,
-                detailToggleLabel = "查看详情",
+                detailToggleLabel = s(R.string.card_detail_toggle),
                 command = "",
-                primaryLabel = if (pending && phone.request.isNotEmpty()) "允许" else null,
-                secondaryLabel = if (pending && phone.request.isNotEmpty()) "拒绝" else null,
+                primaryLabel = if (pending && phone.request.isNotEmpty()) s(R.string.card_allow) else null,
+                secondaryLabel = if (pending && phone.request.isNotEmpty()) s(R.string.card_deny) else null,
                 busy = busy != null,
                 onPrimary = {
                     val scopeVal = if (phone.lasts == "chat") "chat" else "hour"
                     onAct(
-                        "允许连接",
+                        s(R.string.act_phone_allow),
                         "adb.decide",
                         JSONObject().put("station", station).put("request", phone.request).put("scope", scopeVal),
                     )
                 },
                 onSecondary = {
                     onAct(
-                        "拒绝连接",
+                        s(R.string.act_phone_deny),
                         "adb.decide",
                         JSONObject().put("station", station).put("request", phone.request),
                     )
@@ -521,32 +521,32 @@ private fun ScalingLazyListScope.addApprovalCardItems(
 
     card.vaultAsk?.let { v ->
         val pending = v.status.isEmpty() && v.answer != "decided"
-        val label = v.name.ifEmpty { "密钥请求" }
-        val summary = v.reason.ifEmpty { "请求使用密钥「$label」" }
+        val label = v.name.ifEmpty { s(R.string.vault_fallback_label) }
+        val summary = v.reason.ifEmpty { s(R.string.vault_fallback_summary, label) }
         val details = buildList {
-            add("密钥" to label)
-            if (v.mode.isNotEmpty()) add("方式" to v.mode)
-            if (v.howText.isNotEmpty()) add("说明" to v.howText)
-            if (v.reason.length > 42) add("完整理由" to v.reason)
+            add(s(R.string.vault_key_label) to label)
+            if (v.mode.isNotEmpty()) add(s(R.string.vault_mode_label) to v.mode)
+            if (v.howText.isNotEmpty()) add(s(R.string.card_note) to v.howText)
+            if (v.reason.length > 42) add(s(R.string.card_full_reason) to v.reason)
         }
         item(key = "$prefix:vault_card") {
             CompactApprovalCard(
                 cardKey = "$prefix:vault",
-                badge = if (pending) "密钥库审批" else "密钥：${v.status.ifEmpty { "已处理" }}",
+                badge = if (pending) s(R.string.vault_badge_pending) else s(R.string.vault_badge_done, v.status.ifEmpty { s(R.string.card_handled) }),
                 pending = pending,
                 summary = summary,
-                hint = if (pending) "批准需在手机/电脑端完成" else "",
+                hint = if (pending) s(R.string.card_approve_on_phone) else "",
                 details = details,
-                detailToggleLabel = if (v.command.isNotEmpty()) "查看详情（命令与方式）" else "查看详情",
+                detailToggleLabel = if (v.command.isNotEmpty()) s(R.string.card_detail_toggle_cmd) else s(R.string.card_detail_toggle),
                 command = v.command,
                 primaryLabel = null,
-                secondaryLabel = if (pending && v.request.isNotEmpty() && workspace.isNotEmpty()) "拒绝请求" else null,
+                secondaryLabel = if (pending && v.request.isNotEmpty() && workspace.isNotEmpty()) s(R.string.card_deny_request) else null,
                 secondaryDestructive = true,
                 busy = busy != null,
                 onPrimary = {},
                 onSecondary = {
                     onAct(
-                        "拒绝密钥",
+                        s(R.string.act_vault_deny),
                         "vault.deny",
                         JSONObject().put("workspace", workspace).put("request", v.request),
                     )
@@ -558,32 +558,32 @@ private fun ScalingLazyListScope.addApprovalCardItems(
 
     card.passwordAsk?.let { p ->
         val pending = p.status.isEmpty() && p.answer != "decided"
-        val label = p.query.ifEmpty { p.uri }.ifEmpty { "密码库请求" }
-        val summary = p.reason.ifEmpty { "请求使用「$label」" }
+        val label = p.query.ifEmpty { p.uri }.ifEmpty { s(R.string.pw_fallback_label) }
+        val summary = p.reason.ifEmpty { s(R.string.pw_fallback_summary, label) }
         val details = buildList {
-            add("条目" to label)
-            if (p.uri.isNotEmpty() && p.uri != label) add("地址" to p.uri)
-            if (p.howText.isNotEmpty()) add("说明" to p.howText)
-            if (p.reason.length > 42) add("完整理由" to p.reason)
+            add(s(R.string.pw_item_label) to label)
+            if (p.uri.isNotEmpty() && p.uri != label) add(s(R.string.pw_uri_label) to p.uri)
+            if (p.howText.isNotEmpty()) add(s(R.string.card_note) to p.howText)
+            if (p.reason.length > 42) add(s(R.string.card_full_reason) to p.reason)
         }
         item(key = "$prefix:pw_card") {
             CompactApprovalCard(
                 cardKey = "$prefix:pw",
-                badge = if (pending) "密码管理器审批" else "密码：${p.status.ifEmpty { "已处理" }}",
+                badge = if (pending) s(R.string.pw_badge_pending) else s(R.string.pw_badge_done, p.status.ifEmpty { s(R.string.card_handled) }),
                 pending = pending,
                 summary = summary,
-                hint = if (pending) "批准需在手机/电脑端完成" else "",
+                hint = if (pending) s(R.string.card_approve_on_phone) else "",
                 details = details,
-                detailToggleLabel = if (p.command.isNotEmpty()) "查看详情（命令与条目）" else "查看详情",
+                detailToggleLabel = if (p.command.isNotEmpty()) s(R.string.card_detail_toggle_cmd) else s(R.string.card_detail_toggle),
                 command = p.command,
                 primaryLabel = null,
-                secondaryLabel = if (pending && p.request.isNotEmpty() && workspace.isNotEmpty()) "拒绝请求" else null,
+                secondaryLabel = if (pending && p.request.isNotEmpty() && workspace.isNotEmpty()) s(R.string.card_deny_request) else null,
                 secondaryDestructive = true,
                 busy = busy != null,
                 onPrimary = {},
                 onSecondary = {
                     onAct(
-                        "拒绝密码请求",
+                        s(R.string.act_pw_deny),
                         "password.deny",
                         JSONObject().put("workspace", workspace).put("request", p.request),
                     )
@@ -593,34 +593,34 @@ private fun ScalingLazyListScope.addApprovalCardItems(
         return
     }
 
-    card.signInAsk?.let { s ->
-        val pending = s.status.isEmpty()
-        val site = s.site.ifEmpty { "浏览器登录" }
-        val summary = s.reason.ifEmpty { "请求登录 $site" }
+    card.signInAsk?.let { si ->
+        val pending = si.status.isEmpty()
+        val site = si.site.ifEmpty { s(R.string.signin_fallback_site) }
+        val summary = si.reason.ifEmpty { s(R.string.signin_fallback_summary, site) }
         val details = buildList {
-            if (s.site.isNotEmpty()) add("站点" to s.site)
-            if (s.reason.length > 42) add("完整理由" to s.reason)
+            if (si.site.isNotEmpty()) add(s(R.string.signin_site_label) to si.site)
+            if (si.reason.length > 42) add(s(R.string.card_full_reason) to si.reason)
         }
         item(key = "$prefix:si_card") {
             CompactApprovalCard(
                 cardKey = "$prefix:si",
-                badge = if (pending) "网站登录请求" else "登录：${s.status}",
+                badge = if (pending) s(R.string.signin_badge_pending) else s(R.string.signin_badge_done, si.status),
                 pending = pending,
                 summary = summary,
-                hint = if (pending) "请在手机/电脑端完成登录" else "",
+                hint = if (pending) s(R.string.card_signin_on_phone) else "",
                 details = details,
-                detailToggleLabel = "查看详情",
+                detailToggleLabel = s(R.string.card_detail_toggle),
                 command = "",
                 primaryLabel = null,
-                secondaryLabel = if (pending && s.id.isNotEmpty()) "拒绝请求" else null,
+                secondaryLabel = if (pending && si.id.isNotEmpty()) s(R.string.card_deny_request) else null,
                 secondaryDestructive = true,
                 busy = busy != null,
                 onPrimary = {},
                 onSecondary = {
                     onAct(
-                        "拒绝登录",
+                        s(R.string.act_signin_deny),
                         "signin.deny",
-                        JSONObject().put("station", station).put("id", s.id),
+                        JSONObject().put("station", station).put("id", si.id),
                     )
                 },
             )
@@ -632,20 +632,20 @@ private fun ScalingLazyListScope.addApprovalCardItems(
         item(key = "$prefix:login_card") {
             CompactApprovalCard(
                 cardKey = "$prefix:login",
-                badge = "命令行登录",
+                badge = s(R.string.cli_login_badge),
                 pending = true,
-                summary = "需要浏览器授权登录",
-                hint = "请在手机或电脑客户端打开该卡片完成登录",
+                summary = s(R.string.cli_login_summary),
+                hint = s(R.string.cli_login_hint),
                 details = emptyList(),
                 detailToggleLabel = "",
                 command = "",
                 primaryLabel = null,
-                secondaryLabel = if (allowDismiss && effectiveThread > 0L) "暂时忽略" else null,
+                secondaryLabel = if (allowDismiss && effectiveThread > 0L) s(R.string.decision_dismiss) else null,
                 busy = busy != null,
                 onPrimary = {},
                 onSecondary = {
                     onAct(
-                        "忽略卡片",
+                        s(R.string.act_dismiss_card),
                         "decision.dismiss",
                         JSONObject().put("station", station).put("thread", effectiveThread).put("seq", card.seq),
                     )
@@ -723,7 +723,7 @@ private fun CompactApprovalCard(
                     .padding(horizontal = 9.dp, vertical = 3.dp),
             ) {
                 Text(
-                    if (expanded) "收起详情 ▴" else "$detailToggleLabel ▾",
+                    if (expanded) s(R.string.card_detail_hide) else "$detailToggleLabel ▾",
                     fontSize = 10.sp,
                     color = Color(0xFFB5BDCB),
                     maxLines = 1,
@@ -742,7 +742,7 @@ private fun CompactApprovalCard(
             ) {
                 for ((k, v) in details) {
                     Text(
-                        "$k：$v",
+                        s(R.string.card_kv_fmt, k, v),
                         fontSize = 11.sp,
                         lineHeight = 14.sp,
                         color = Color(0xFFD5DAE2),
@@ -820,9 +820,9 @@ private fun CompactApprovalCard(
 private fun formatDuration(seconds: Long, kind: String): String {
     if (seconds <= 0L) return ""
     val base = when {
-        seconds >= 86400L -> "${seconds / 86400L} 天"
-        seconds >= 3600L -> "${seconds / 3600L} 小时"
-        else -> "${(seconds / 60L).coerceAtLeast(1L)} 分钟"
+        seconds >= 86400L -> s(R.string.dur_days, seconds / 86400L)
+        seconds >= 3600L -> s(R.string.dur_hours, seconds / 3600L)
+        else -> s(R.string.dur_mins, (seconds / 60L).coerceAtLeast(1L))
     }
-    return if (kind == "fixed") "固定 $base" else "空闲 $base"
+    return if (kind == "fixed") s(R.string.dur_fixed, base) else s(R.string.dur_idle, base)
 }

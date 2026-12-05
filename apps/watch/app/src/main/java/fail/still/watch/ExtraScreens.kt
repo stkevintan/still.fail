@@ -61,18 +61,18 @@ internal fun FilterMenuScreen(
     val hasFilter = statusFilter != StatusFilter.ALL || projectFilter != null
 
     Page(state) {
-        item { ListHeader { Text("筛选对话", maxLines = 1) } }
+        item { ListHeader { Text(s(R.string.filter_title), maxLines = 1) } }
         if (hasFilter) {
             item(key = "filter_reset") {
                 CompactChip(
                     onClick = onReset,
-                    label = { Text("重置为全部", fontSize = 11.sp) },
+                    label = { Text(s(R.string.filter_reset_all), fontSize = 11.sp) },
                     colors = ChipDefaults.outlinedChipColors(contentColor = Orange),
                     border = ChipDefaults.outlinedChipBorder(borderColor = Orange),
                 )
             }
         }
-        item(key = "sec_status") { Section("按状态", Faint) }
+        item(key = "sec_status") { Section(s(R.string.filter_by_status), Faint) }
         item(key = "status_row_1") {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
                 StatusFilterTile(
@@ -120,7 +120,7 @@ internal fun FilterMenuScreen(
                 )
             }
         }
-        item(key = "sec_project") { Section("按项目", Faint) }
+        item(key = "sec_project") { Section(s(R.string.filter_by_project), Faint) }
         if (err != null) item { Note(err, Amber) }
         else if (data == null) item { CircularProgressIndicator() }
 
@@ -129,9 +129,9 @@ internal fun FilterMenuScreen(
             Chip(
                 onClick = { onSelectProject(null) },
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("全部项目", maxLines = 1) },
+                label = { Text(s(R.string.filter_all_projects), maxLines = 1) },
                 secondaryLabel = data?.let { d ->
-                    { Text("共 ${d.total} 个对话", fontSize = 11.sp) }
+                    { Text(s(R.string.filter_total_chats, d.total), fontSize = 11.sp) }
                 },
                 colors = if (selected) ChipDefaults.primaryChipColors(backgroundColor = Orange) else ChipDefaults.secondaryChipColors(),
             )
@@ -142,8 +142,8 @@ internal fun FilterMenuScreen(
                 Chip(
                     onClick = { onSelectProject("") },
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("未归类", maxLines = 1) },
-                    secondaryLabel = { Text("${data.unclassifiedCount} 个对话", fontSize = 11.sp) },
+                    label = { Text(s(R.string.unclassified), maxLines = 1) },
+                    secondaryLabel = { Text(s(R.string.filter_total_chats, data.unclassifiedCount), fontSize = 11.sp) },
                     colors = if (selected) ChipDefaults.primaryChipColors(backgroundColor = Orange) else ChipDefaults.secondaryChipColors(),
                 )
             }
@@ -153,10 +153,10 @@ internal fun FilterMenuScreen(
                 item(key = "proj:${p.name}") {
                     val selected = projectFilter == p.name
                     val meta = buildList {
-                        add("${p.chatCount}个")
-                        if (p.askingCount > 0) add("待处理 ${p.askingCount}")
-                        if (p.runningCount > 0) add("进行中 ${p.runningCount}")
-                        if (p.alertCount > 0) add("异常 ${p.alertCount}")
+                        add(s(R.string.filter_proj_count, p.chatCount))
+                        if (p.askingCount > 0) add(s(R.string.filter_proj_pending, p.askingCount))
+                        if (p.runningCount > 0) add(s(R.string.filter_proj_running, p.runningCount))
+                        if (p.alertCount > 0) add(s(R.string.filter_proj_alert, p.alertCount))
                     }.joinToString(" · ")
                     Chip(
                         onClick = { onSelectProject(p.name) },
@@ -171,7 +171,7 @@ internal fun FilterMenuScreen(
         item {
             CompactChip(
                 onClick = onDone,
-                label = { Text("返回", fontSize = 12.sp) },
+                label = { Text(s(R.string.back), fontSize = 12.sp) },
                 colors = ChipDefaults.childChipColors(contentColor = Faint),
             )
         }
@@ -230,7 +230,7 @@ internal fun HistoryScreen(
     val (histVal, histErr) = followState(JSONObject().put("topic", "history").put("station", station).put("key", agentKey))
     val cardVal = follow(JSONObject().put("topic", "agentCard").put("station", station).put("key", agentKey))
 
-    val history = remember(histVal) { historyOf(histVal) }
+    val history = remember(histVal, L10n.langTag) { historyOf(histVal) }
     val brief = remember(cardVal) { agentBriefOf(cardVal) }
 
     val expandedGroups = remember(agentKey) { mutableStateMapOf<String, Boolean>() }
@@ -240,7 +240,7 @@ internal fun HistoryScreen(
     var error by remember(agentKey) { mutableStateOf<String?>(null) }
 
     Page(state) {
-        item { ListHeader { Text("执行步骤", maxLines = 1) } }
+        item { ListHeader { Text(s(R.string.history_title), maxLines = 1) } }
         if (chatTitle.isNotEmpty()) {
             item { Note(chatTitle, Faint) }
         }
@@ -277,7 +277,7 @@ internal fun HistoryScreen(
 
         // Agent checklist (plan)
         if (brief != null && brief.plan.isNotEmpty()) {
-            item(key = "plan_hdr") { Section(brief.planText.ifEmpty { "任务清单" }, Faint) }
+            item(key = "plan_hdr") { Section(brief.planText.ifEmpty { s(R.string.history_plan) }, Faint) }
             item(key = "plan_box") {
                 Column(
                     Modifier
@@ -301,7 +301,7 @@ internal fun HistoryScreen(
 
         // Running sub-tasks / sub-agents
         if (brief != null && brief.tasks.isNotEmpty()) {
-            item(key = "tasks_hdr") { Section("后台任务 (${brief.tasks.size})", Faint) }
+            item(key = "tasks_hdr") { Section(s(R.string.history_tasks_fmt, brief.tasks.size), Faint) }
             for (tk in brief.tasks) {
                 item(key = "task:${tk.id}") {
                     Column(
@@ -323,11 +323,11 @@ internal fun HistoryScreen(
         // Execution history items (newest first for quick glance on a watch face)
         if (history != null) {
             if (history.failed.isNotEmpty()) {
-                item { Note("读取失败：${history.failed}", Amber) }
+                item { Note(s(R.string.history_read_failed, history.failed), Amber) }
             }
             val reversed = history.items.asReversed()
             if (reversed.isNotEmpty()) {
-                item(key = "steps_hdr") { Section("近期记录（最新在前）", Faint) }
+                item(key = "steps_hdr") { Section(s(R.string.history_recent_hdr), Faint) }
                 for (it in reversed) {
                     item(key = "hist:${it.key}") {
                         val isGroup = it.kind == "group"
@@ -384,7 +384,7 @@ internal fun HistoryScreen(
                                 )
                             }
                             if (isGroup && it.rows.isNotEmpty()) {
-                                val hint = if (groupOpen) "▲ 收起 ${it.rows.size} 步" else "▼ 展开 ${it.rows.size} 步"
+                                val hint = if (groupOpen) s(R.string.history_collapse_steps, it.rows.size) else s(R.string.history_expand_steps, it.rows.size)
                                 Text(hint, fontSize = 10.sp, color = Orange)
                             }
                             if (isGroup && groupOpen) {
@@ -416,7 +416,7 @@ internal fun HistoryScreen(
                                                             )
                                                         }.onFailure { e ->
                                                             Log.w("sfwatch", "history.detail: $e")
-                                                            error = e.message ?: "读取详情失败"
+                                                            error = e.message ?: s(R.string.history_detail_failed)
                                                         }
                                                         detailLoading.remove(r.rowKey)
                                                     }
@@ -442,7 +442,7 @@ internal fun HistoryScreen(
                                         }
                                         if (rowOpen) {
                                             if (isFetching) {
-                                                Text("正在按需加载详情…", fontSize = 10.sp, color = Amber)
+                                                Text(s(R.string.history_loading_detail), fontSize = 10.sp, color = Amber)
                                             } else {
                                                 if (r.call.isNotEmpty()) {
                                                     Text(
@@ -454,7 +454,7 @@ internal fun HistoryScreen(
                                                 }
                                                 if (r.result.isNotEmpty()) {
                                                     Text(
-                                                        text = "返回:\n" + r.result.take(800) + if (r.result.length > 800) "\n…" else "",
+                                                        text = s(R.string.history_result_prefix, r.result.take(800) + if (r.result.length > 800) "\n…" else ""),
                                                         fontSize = 10.sp,
                                                         fontFamily = FontFamily.Monospace,
                                                         color = if (r.failed) Red else Faint,
@@ -469,7 +469,7 @@ internal fun HistoryScreen(
                     }
                 }
             } else if (history.loaded) {
-                item { Note(history.edge.ifEmpty { "暂无执行记录" }, Faint) }
+                item { Note(history.edge.ifEmpty { s(R.string.history_empty) }, Faint) }
             }
 
             if (history.more) {
@@ -484,13 +484,13 @@ internal fun HistoryScreen(
                                     Core.call("history.older", JSONObject().put("station", station).put("key", agentKey))
                                 }.onFailure { e ->
                                     Log.w("sfwatch", "history.older: $e")
-                                    error = e.message ?: "加载失败"
+                                    error = e.message ?: s(R.string.load_failed)
                                 }
                                 loadingOlder = false
                             }
                         },
                         enabled = !busyOlder,
-                        label = { Text(if (busyOlder) "加载中…" else "加载更早步骤", fontSize = 12.sp) },
+                        label = { Text(if (busyOlder) s(R.string.loading_dots) else s(R.string.history_load_older), fontSize = 12.sp) },
                         colors = ChipDefaults.outlinedChipColors(contentColor = Color.White),
                         border = ChipDefaults.outlinedChipBorder(borderColor = Line),
                     )
@@ -503,7 +503,7 @@ internal fun HistoryScreen(
         item {
             CompactChip(
                 onClick = onDone,
-                label = { Text("返回对话", fontSize = 12.sp) },
+                label = { Text(s(R.string.back_to_chat), fontSize = 12.sp) },
                 colors = ChipDefaults.childChipColors(contentColor = Faint),
             )
         }
@@ -523,7 +523,7 @@ internal fun StatusScreen(
     val (jobsVal, jobsErr) = followState(JSONObject().put("topic", "longJobs").put("scope", workspace))
 
     val stations = remember(stationsVal) { stationsOf(stationsVal) }
-    val longJobs = remember(jobsVal) { longJobsOf(jobsVal) }
+    val longJobs = remember(jobsVal, L10n.langTag) { longJobsOf(jobsVal) }
 
     var confirmingJobKey by remember { mutableStateOf<String?>(null) }
     var stoppingJobKey by remember { mutableStateOf<String?>(null) }
@@ -548,20 +548,20 @@ internal fun StatusScreen(
                 }
             }.onFailure { e ->
                 Log.w("sfwatch", "stopJob: $e")
-                actionErr = e.message ?: "停止失败"
+                actionErr = e.message ?: s(R.string.status_stop_failed)
             }
             stoppingJobKey = null
         }
     }
 
     Page(state) {
-        item { ListHeader { Text("机器与任务", maxLines = 1) } }
+        item { ListHeader { Text(s(R.string.status_title), maxLines = 1) } }
         actionErr?.let { item { Note(it, Amber) } }
 
-        item(key = "sec_stations") { Section("Station (${stations.size})", Faint) }
+        item(key = "sec_stations") { Section(s(R.string.status_stations_hdr, stations.size), Faint) }
         if (stationsErr != null) item { Note(stationsErr, Amber) }
         else if (stationsVal == null) item { CircularProgressIndicator() }
-        else if (stations.isEmpty()) item { Note("没有机器", Faint) }
+        else if (stations.isEmpty()) item { Note(s(R.string.status_no_stations), Faint) }
 
         for (st in stations) {
             item(key = "st:${st.station}") {
@@ -591,11 +591,11 @@ internal fun StatusScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        val stateWord = st.stateText.ifEmpty { if (st.online) "在线" else "离线" }
+                        val stateWord = st.stateText.ifEmpty { if (st.online) s(R.string.status_online) else s(R.string.status_offline) }
                         Text(stateWord, fontSize = 10.sp, color = statusColor)
                     }
                     val sub = buildList {
-                        if (st.online && st.runningAgents > 0) add("运行中 ${st.runningAgents}")
+                        if (st.online && st.runningAgents > 0) add(s(R.string.status_running_agents, st.runningAgents))
                         if (st.wayPath.isNotEmpty()) add(st.wayPath)
                         if (st.version.isNotEmpty()) add("v${st.version}")
                     }.joinToString(" · ")
@@ -619,10 +619,10 @@ internal fun StatusScreen(
 
         val allGroups = (longJobs?.groups.orEmpty()) + (longJobs?.otherGroups.orEmpty())
         val totalJobs = allGroups.sumOf { it.jobs.size }
-        item(key = "sec_jobs") { Section("后台任务 ($totalJobs)", Faint) }
+        item(key = "sec_jobs") { Section(s(R.string.status_jobs_hdr, totalJobs), Faint) }
         if (jobsErr != null) item { Note(jobsErr, Amber) }
         else if (jobsVal == null) item { CircularProgressIndicator() }
-        else if (totalJobs == 0) item { Note("当前没有长时间运行的后台任务", Faint) }
+        else if (totalJobs == 0) item { Note(s(R.string.status_no_jobs), Faint) }
 
         for (grp in allGroups) {
             item(key = "grp:${grp.key}:${grp.head}") { Note(grp.head, Faint) }
@@ -657,20 +657,20 @@ internal fun StatusScreen(
                         if (j.whereText.isNotEmpty()) {
                             Text(j.whereText, fontSize = 10.sp, color = Faint, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
-                        val stopWord = j.stop?.word ?: "停止任务"
+                        val stopWord = j.stop?.word ?: s(R.string.status_stop_job)
                         if (stopping) {
-                            Text("正在停止…", fontSize = 10.sp, color = Amber)
+                            Text(s(R.string.status_stopping), fontSize = 10.sp, color = Amber)
                         } else if (confirming) {
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                                 CompactChip(
                                     onClick = { stopJob(j) },
-                                    label = { Text("确认停止", fontSize = 10.sp) },
+                                    label = { Text(s(R.string.status_confirm_stop), fontSize = 10.sp) },
                                     colors = ChipDefaults.primaryChipColors(backgroundColor = Red),
                                     modifier = Modifier.weight(1f),
                                 )
                                 CompactChip(
                                     onClick = { confirmingJobKey = null },
-                                    label = { Text("取消", fontSize = 10.sp) },
+                                    label = { Text(s(R.string.cancel), fontSize = 10.sp) },
                                     colors = ChipDefaults.outlinedChipColors(contentColor = Color.White),
                                     border = ChipDefaults.outlinedChipBorder(borderColor = Line),
                                     modifier = Modifier.weight(1f),
@@ -692,7 +692,7 @@ internal fun StatusScreen(
         item {
             CompactChip(
                 onClick = onDone,
-                label = { Text("返回列表", fontSize = 12.sp) },
+                label = { Text(s(R.string.back_to_list), fontSize = 12.sp) },
                 colors = ChipDefaults.childChipColors(contentColor = Faint),
             )
         }

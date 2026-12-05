@@ -227,7 +227,7 @@ object Updates {
                 fetchLatest(BuildConfig.UPDATE_URL)
             } catch (e: Exception) {
                 Log.w(TAG, "check failed: $e")
-                if (manual) _state.value = UpdateState.Error("检查更新失败: ${e.message ?: e.javaClass.simpleName}", (prev as? UpdateState.Ready)?.release)
+                if (manual) _state.value = UpdateState.Error(s(R.string.upd_err_check, e.message ?: e.javaClass.simpleName), (prev as? UpdateState.Ready)?.release)
                 return@withLock
             }
             lastCheckedAt = System.currentTimeMillis()
@@ -296,7 +296,7 @@ object Updates {
                 Log.w(TAG, "download attempt failed: $e")
                 if (part.length() > before) failures = 0
                 if (++failures >= MAX_RETRIES) {
-                    _state.value = UpdateState.Error("下载失败: ${e.message ?: e.javaClass.simpleName}", rel)
+                    _state.value = UpdateState.Error(s(R.string.upd_err_download, e.message ?: e.javaClass.simpleName), rel)
                     return
                 }
                 delay(1000L shl (failures - 1))
@@ -307,17 +307,17 @@ object Updates {
             sha256(part)
         } catch (e: Exception) {
             part.delete()
-            _state.value = UpdateState.Error("校验失败: ${e.message ?: "IO 错误"}", rel)
+            _state.value = UpdateState.Error(s(R.string.upd_err_verify, e.message ?: s(R.string.upd_err_io)), rel)
             return
         }
         if (got != rel.sha256) {
             part.delete()
-            _state.value = UpdateState.Error("安装包校验不匹配，请重试", rel)
+            _state.value = UpdateState.Error(s(R.string.upd_err_checksum), rel)
             return
         }
         if (!part.renameTo(apk)) {
             part.delete()
-            _state.value = UpdateState.Error("保存安装包失败", rel)
+            _state.value = UpdateState.Error(s(R.string.upd_err_save), rel)
             return
         }
         File(d, "ready.json").writeText(rel.toJson().toString())
@@ -358,7 +358,7 @@ object Updates {
                     }
                 }
             }
-            if (rel.size > 0 && done < rel.size) throw IOException("连接中断 ($done/${rel.size})")
+            if (rel.size > 0 && done < rel.size) throw IOException(s(R.string.upd_err_interrupted, done, rel.size))
         } finally {
             conn.disconnect()
         }
@@ -402,7 +402,7 @@ object Updates {
             Log.e(TAG, "commitInstall failed", e)
             if (sessionId >= 0) runCatching { app.packageManager.packageInstaller.abandonSession(sessionId) }
             activeSessionId = -1
-            _state.value = UpdateState.Error("调起安装器失败: ${e.message ?: e.javaClass.simpleName}", rel)
+            _state.value = UpdateState.Error(s(R.string.upd_err_launch, e.message ?: e.javaClass.simpleName), rel)
         }
     }
 
@@ -443,14 +443,14 @@ object Updates {
                         intent.getParcelableExtra(Intent.EXTRA_INTENT)
                     }
                     if (confirm == null) {
-                        _state.value = UpdateState.Error("系统未返回安装确认页", rel)
+                        _state.value = UpdateState.Error(s(R.string.upd_err_no_confirm), rel)
                         return
                     }
                     runCatching {
                         context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     }.onFailure { e ->
                         Log.e(TAG, "launch confirm failed", e)
-                        _state.value = UpdateState.Error("无法打开系统安装页: ${e.message ?: e.javaClass.simpleName}", rel)
+                        _state.value = UpdateState.Error(s(R.string.upd_err_open_confirm, e.message ?: e.javaClass.simpleName), rel)
                     }
                 }
                 PackageInstaller.STATUS_SUCCESS -> {
@@ -468,7 +468,7 @@ object Updates {
                 else -> {
                     activeSessionId = -1
                     val detail = msg.ifEmpty { "code=$status" }
-                    _state.value = UpdateState.Error("安装失败: $detail", rel)
+                    _state.value = UpdateState.Error(s(R.string.upd_err_install, detail), rel)
                 }
             }
         }

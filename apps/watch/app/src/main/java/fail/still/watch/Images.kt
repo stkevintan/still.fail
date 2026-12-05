@@ -38,10 +38,10 @@ object Images {
             .put("thumb", !full)
         val result = Core.callBytes("station.file", params)
         val bytes = result.bytes
-        if (bytes == null || bytes.isEmpty()) throw IOException("图片数据为空")
+        if (bytes == null || bytes.isEmpty()) throw IOException(s(R.string.img_empty))
         val maxDim = if (full) 1024 else 480
         val bmp = withContext(Dispatchers.Default) { decodeSampled(bytes, maxDim) }
-            ?: throw IOException("暂不支持该图片格式")
+            ?: throw IOException(s(R.string.img_unsupported))
         cache.put(k, bmp)
         return bmp.asImageBitmap()
     }

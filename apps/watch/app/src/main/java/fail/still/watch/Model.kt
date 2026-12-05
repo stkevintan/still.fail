@@ -244,7 +244,7 @@ private fun JSONArray?.strings(): List<String> = if (this == null) emptyList() e
 fun chatsOf(value: Any?): List<Chat> {
     val v = value as? JSONObject ?: return emptyList()
     return v.optJSONArray("days").objects().flatMap { day ->
-        val dayLabel = day.str("label").takeIf { it != "已固定" }.orEmpty()
+        val dayLabel = if (day.optBoolean("pinned", false) || day.optInt("daysAgo", 0) < 0) "" else day.str("label")
         day.optJSONArray("items").objects().mapNotNull { r ->
             if (r.optBoolean("hidden")) return@mapNotNull null
             val thread = r.optLong("thread", 0)
@@ -254,7 +254,7 @@ fun chatsOf(value: Any?): List<Chat> {
             Chat(
                 station = r.str("station"),
                 thread = thread,
-                title = r.str("title").ifEmpty { "对话 $thread" },
+                title = r.str("title").ifEmpty { s(R.string.chat_fallback_title, thread) },
                 line = plain(line),
                 tone = r.str("tone"),
                 unread = r.optBoolean("unread"),
@@ -290,7 +290,7 @@ fun archiveOf(value: Any?): ArchiveData? {
             Chat(
                 station = station,
                 thread = thread,
-                title = r.str("title").ifEmpty { if (thread > 0L) "对话 $thread" else session },
+                title = r.str("title").ifEmpty { if (thread > 0L) s(R.string.chat_fallback_title, thread) else session },
                 line = line,
                 tone = "",
                 unread = false,
@@ -811,7 +811,7 @@ fun historyOf(value: Any?): HistoryData? {
                     key = itemKey,
                     kind = "group",
                     turnTime = turnTime,
-                    title = summary.ifEmpty { "执行步骤" },
+                    title = summary.ifEmpty { s(R.string.history_step_fallback) },
                     detail = if (title.isNotEmpty() && title != summary) title else "",
                     failed = c.optInt("failures", 0) > 0,
                     failures = c.optInt("failures", 0),
@@ -823,9 +823,9 @@ fun historyOf(value: Any?): HistoryData? {
                 val txt = plain(c.str("text"))
                 val first = txt.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
                 val ends = when (c.str("ends")) {
-                    "done" -> "完成回复"
-                    "human" -> "等待确认"
-                    else -> if (c.optBoolean("unsent")) "暂扣回复" else "发送消息"
+                    "done" -> s(R.string.history_post_done)
+                    "human" -> s(R.string.history_post_human)
+                    else -> if (c.optBoolean("unsent")) s(R.string.history_post_unsent) else s(R.string.history_post_sent)
                 }
                 HistoryEntryItem(
                     key = itemKey,
@@ -846,7 +846,7 @@ fun historyOf(value: Any?): HistoryData? {
                     key = itemKey,
                     kind = "mark",
                     turnTime = turnTime,
-                    title = txt.ifEmpty { "状态标记" },
+                    title = txt.ifEmpty { s(R.string.history_mark_fallback) },
                     detail = waitWhat,
                     failed = false,
                     failures = 0,
@@ -861,7 +861,7 @@ fun historyOf(value: Any?): HistoryData? {
                     key = itemKey,
                     kind = "text",
                     turnTime = turnTime,
-                    title = if (c.optBoolean("subagent")) "子代理输出" else "思考/说明",
+                    title = if (c.optBoolean("subagent")) s(R.string.history_subagent) else s(R.string.history_thought),
                     detail = plain(c.str("text")),
                     failed = false,
                     failures = 0,
@@ -885,7 +885,7 @@ fun historyOf(value: Any?): HistoryData? {
                     key = itemKey,
                     kind = "received",
                     turnTime = turnTime,
-                    title = if (tasks.isNotEmpty() && msgs.isEmpty()) "后台回调" else "收到消息",
+                    title = if (tasks.isNotEmpty() && msgs.isEmpty()) s(R.string.history_bg_callback) else s(R.string.history_received),
                     detail = detail,
                     failed = tasks.any { it.optBoolean("failed") },
                     failures = 0,
@@ -1003,14 +1003,14 @@ private fun parseJobGroupArray(arr: JSONArray?): List<LongJobGroup> = arr.object
         val name = j.str("name").ifEmpty { id }
         if (name.isEmpty()) return@mapNotNull null
         val stopObj = j.optJSONObject("stop")
-        val stop = stopObj?.let { s ->
-            val call = s.str("call")
+        val stop = stopObj?.let { st ->
+            val call = st.str("call")
             if (call.isEmpty()) null else JobStopAction(
                 call = call,
-                word = s.str("word").ifEmpty { "停止" },
-                screen = s.str("screen"),
-                terminal = s.str("terminal"),
-                view = s.str("view"),
+                word = st.str("word").ifEmpty { s(R.string.stop) },
+                screen = st.str("screen"),
+                terminal = st.str("terminal"),
+                view = st.str("view"),
             )
         }
         LongJobItem(
@@ -1071,7 +1071,7 @@ fun plain(md: String): String = md
     .replace(Regex("```[a-zA-Z0-9_+#.-]*\\n?"), "")
     .replace(Regex("!\\[([^\\]]*)]\\([^)]+\\)")) { m ->
         val alt = m.groupValues[1].trim()
-        if (alt.isEmpty()) "" else "[图片: $alt]"
+        if (alt.isEmpty()) "" else s(R.string.plain_image_alt, alt)
     }
     .replace(Regex("\\[([^\\]]+)]\\([^)]+\\)"), "$1")
     .replace(Regex("[*`]{1,3}"), "")

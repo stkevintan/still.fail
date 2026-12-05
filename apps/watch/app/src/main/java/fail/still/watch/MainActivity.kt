@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.speech.RecognizerIntent
 import android.util.Log
+import androidx.annotation.StringRes
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -122,23 +123,26 @@ internal val Mine = Color(0xFF3A2A22)
 internal val Line = Color(0xFF3C4043)
 internal val Faint = Color(0xFF9AA0A6)
 
-internal enum class StatusFilter(val label: String) {
-    ALL("全部"),
-    NEED("待处理"),
-    BUSY("进行中"),
-    WATCHING("监控"),
-    ARCHIVED("已归档"),
+internal enum class StatusFilter(@StringRes val labelRes: Int) {
+    ALL(R.string.filter_all),
+    NEED(R.string.filter_pending),
+    BUSY(R.string.filter_running),
+    WATCHING(R.string.filter_watching),
+    ARCHIVED(R.string.filter_archived);
+
+    val label: String get() = s(labelRes)
 }
 
 private sealed interface Screen {
     data object List : Screen
     data object Workspaces : Screen
     data object Settings : Screen
+    data object Language : Screen
     data object NewChat : Screen
     data class PickStation(val back: Screen = Screen.NewChat) : Screen
     data object Filter : Screen
     data class Status(val back: Screen = Screen.Settings) : Screen
-    data class PickModel(val station: String, val of: String, val title: String, val back: Screen) : Screen
+    data class PickModel(val station: String, val of: String, @StringRes val titleRes: Int, val back: Screen) : Screen
     data class Open(val chat: Chat) : Screen
     data class History(val chat: Chat, val agentKey: String) : Screen
     data class Write(val chat: Chat, val replySeq: Long = 0L, val placeholder: String = "") : Screen
@@ -161,6 +165,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        L10n.refreshSystemLocale(this)
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
@@ -176,7 +181,7 @@ class MainActivity : ComponentActivity() {
                 var loginReady by remember { mutableStateOf(false) }
                 var signedReady by remember { mutableStateOf(false) }
                 var signedCanSkip by remember { mutableStateOf(false) }
-                var signedHint by remember { mutableStateOf("正在读取工作区…") }
+                var signedHint by remember { mutableStateOf("") }
 
                 val accounts = if (coreReady) {
                     follow(JSONObject().put("topic", "accounts")) as? JSONArray
@@ -195,7 +200,7 @@ class MainActivity : ComponentActivity() {
                             sawLoggedOut = false
                             signedReady = false
                             signedCanSkip = false
-                            signedHint = "正在读取工作区…"
+                            signedHint = ""
                             splashKey += 1
                             splashVisible = true
                         }
@@ -220,10 +225,10 @@ class MainActivity : ComponentActivity() {
                     else -> signedCanSkip
                 }
                 val statusHint = when {
-                    !coreReady -> "正在启动核心…"
-                    accountCount == null -> "正在读取账号…"
-                    accountCount == 0 -> "正在准备登录…"
-                    else -> signedHint
+                    !coreReady -> s(R.string.boot_starting_core)
+                    accountCount == null -> s(R.string.boot_reading_accounts)
+                    accountCount == 0 -> s(R.string.boot_preparing_login)
+                    else -> signedHint.ifEmpty { s(R.string.boot_reading_workspaces) }
                 }
 
                 Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -263,6 +268,9 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         activityVisible = true
+        if (L10n.refreshSystemLocale(this)) {
+            Core.sendDeviceInfo()
+        }
         // back in view: its links looked at again (the core's wake: a watch's network sleeps with it)
         Core.fire("client.wake", JSONObject().put("away", 60_000).put("network", true).put("retry", false))
         Core.fire("client.focus", JSONObject().put("visible", true).put("focused", true))
@@ -303,16 +311,17 @@ private fun Signed(
     }
     val wsCount = wsList.size
     val currentWs = wsList.firstOrNull { it.first == selectedWsId } ?: wsList.firstOrNull()
+    val langTag = L10n.langTag
     val wsLoaded = mine != null && mine.optBoolean("loaded")
     val hasWs = currentWs != null
-    LaunchedEffect(hasWs, wsLoaded) {
+    LaunchedEffect(hasWs, wsLoaded, langTag) {
         if (!hasWs) {
-            onBootState(wsLoaded, wsLoaded, if (wsLoaded) "这个账号还没有 workspace" else "正在读取工作区…")
+            onBootState(wsLoaded, wsLoaded, if (wsLoaded) s(R.string.boot_no_workspace) else s(R.string.boot_reading_workspaces))
         }
     }
     if (currentWs == null) {
         if (!splashActive) {
-            Page { item { CircularProgressIndicator() }; item { Note(if (wsLoaded) "这个账号还没有 workspace" else "正在读取工作区…") } }
+            Page { item { CircularProgressIndicator() }; item { Note(if (wsLoaded) s(R.string.boot_no_workspace) else s(R.string.boot_reading_workspaces)) } }
         }
         return
     }
@@ -344,11 +353,11 @@ private fun Signed(
         val hasChatRows = chatsRowCount(chatsObj) > 0
         val chatsReady = chatsErr != null || (chatsObj != null && (hasChatRows || !chatsLoading))
         val chatsHint = when {
-            chatsObj == null -> "正在加载对话列表…"
+            chatsObj == null -> s(R.string.boot_loading_chats)
             else -> chatsObj.optJSONObject("trouble")?.optString("text")?.takeIf { it.isNotEmpty() }
                 ?: chatsObj.optString("syncing").takeIf { it.isNotEmpty() }
                 ?: chatsObj.optString("note").takeIf { it.isNotEmpty() }
-                ?: "正在加载对话列表…"
+                ?: s(R.string.boot_loading_chats)
         }
         LaunchedEffect(workspaceId, chatsReady, chatsHint) {
             onBootState(chatsReady, true, chatsHint)
@@ -413,12 +422,25 @@ private fun Signed(
                         sub = sub,
                         newChatInfo = newChatOf(newChatState.first),
                         onOpenStatus = { screen = Screen.Status(Screen.Settings) },
+                        onOpenLanguage = { screen = Screen.Language },
                         onPickModel = { stationAddr ->
-                            screen = Screen.PickModel(stationAddr, "new", "默认模型", Screen.Settings)
+                            screen = Screen.PickModel(stationAddr, "new", R.string.title_default_model, Screen.Settings)
                         },
                         onPickStation = { screen = Screen.PickStation(Screen.Settings) },
                         onDone = { screen = Screen.List },
                     )
+                }
+            }
+            Screen.Language -> key("language:$workspaceId") {
+                BackHandler { screen = Screen.Settings }
+                SwipeToDismissBox(
+                    state = rememberSwipeToDismissBoxState(),
+                    backgroundKey = "settings:$workspaceId",
+                    contentKey = "language:$workspaceId",
+                    onDismissed = { screen = Screen.Settings },
+                ) { isBackground ->
+                    if (isBackground) Box(Modifier.fillMaxSize().background(Color.Black))
+                    else LanguagePickScreen(onDone = { screen = Screen.Settings })
                 }
             }
             Screen.Filter -> key("filter:$workspaceId") {
@@ -484,7 +506,7 @@ private fun Signed(
                         newChatState = newChatState,
                         onPickStation = { screen = Screen.PickStation(Screen.NewChat) },
                         onPickModel = { stationAddr ->
-                            screen = Screen.PickModel(stationAddr, "new", "选择模型", Screen.NewChat)
+                            screen = Screen.PickModel(stationAddr, "new", R.string.title_pick_model, Screen.NewChat)
                         },
                         onCreated = { created -> screen = Screen.Open(created) },
                         onCancel = { screen = Screen.List },
@@ -519,7 +541,7 @@ private fun Signed(
                     else ModelPickScreen(
                         station = s.station,
                         of = s.of,
-                        title = s.title,
+                        title = s(s.titleRes),
                         onDone = { screen = s.back },
                     )
                 }
@@ -546,7 +568,7 @@ private fun Signed(
                                 screen = Screen.Write(updated, replySeq = seq, placeholder = placeholder)
                             },
                             onPickModel = { updated, agentKey ->
-                                screen = Screen.PickModel(updated.station, "session:$agentKey", "调整模型", Screen.Open(updated))
+                                screen = Screen.PickModel(updated.station, "session:$agentKey", R.string.title_change_model, Screen.Open(updated))
                             },
                             onOpenHistory = { updated, agentKey ->
                                 screen = Screen.History(updated, agentKey)
@@ -661,7 +683,8 @@ private fun LoginScreen(onReady: (Boolean) -> Unit = {}) {
                 val existing = runCatching { Core.call("auth.device.poll") as? JSONObject }.getOrNull()
                 if (existing?.has("account") == true) return@LaunchedEffect
             }
-            val begun = Core.call("auth.device.begin", JSONObject().put("device_name", "still.fail 手表 · ${Build.MANUFACTURER} ${Build.MODEL}")) as JSONObject
+            val deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+            val begun = Core.call("auth.device.begin", JSONObject().put("device_name", s(R.string.device_name_fmt, deviceModel))) as JSONObject
             qr = qrOf(begun.getString("uri"), 320)
             // for a run on an emulator: `adb shell setprop log.tag.sfwatch DEBUG` says the address
             if (android.util.Log.isLoggable("sfwatch", android.util.Log.DEBUG)) android.util.Log.d("sfwatch", "login: ${begun.getString("uri")}")
@@ -673,9 +696,9 @@ private fun LoginScreen(onReady: (Boolean) -> Unit = {}) {
                 // signed in: the accounts topic takes the page from here
                 if (polled?.has("account") == true) return@LaunchedEffect
             }
-            error = "二维码过期了"
+            error = s(R.string.login_qr_expired)
         } catch (e: Exception) {
-            error = e.message ?: "登录失败"
+            error = e.message ?: s(R.string.login_failed)
         }
     }
     Page {
@@ -683,13 +706,13 @@ private fun LoginScreen(onReady: (Boolean) -> Unit = {}) {
         item {
             val bitmap = qr
             if (bitmap != null) {
-                Image(bitmap.asImageBitmap(), contentDescription = "登录二维码", modifier = Modifier.size(150.dp).background(Color.White, RoundedCornerShape(8.dp)).padding(6.dp))
+                Image(bitmap.asImageBitmap(), contentDescription = s(R.string.login_qr_desc), modifier = Modifier.size(150.dp).background(Color.White, RoundedCornerShape(8.dp)).padding(6.dp))
             } else if (error == null) {
                 CircularProgressIndicator()
             }
         }
-        item { Note(error ?: "用手机相机或微信扫码，在手机上确认登录", if (error != null) Amber else Color.LightGray) }
-        if (error != null) item { Chip(onClick = { attempt++ }, label = { Text("重新生成") }, colors = ChipDefaults.primaryChipColors(backgroundColor = Orange)) }
+        item { Note(error ?: s(R.string.login_scan_hint), if (error != null) Amber else Color.LightGray) }
+        if (error != null) item { Chip(onClick = { attempt++ }, label = { Text(s(R.string.login_regenerate)) }, colors = ChipDefaults.primaryChipColors(backgroundColor = Orange)) }
     }
 }
 
@@ -778,7 +801,7 @@ private fun ListScreen(
                 if (target.session.isNotEmpty()) p.put("session", target.session)
                 Core.call("chat.archive", p)
             } catch (e: Exception) {
-                swipeErr = e.message ?: if (archived) "归档失败" else "恢复失败"
+                swipeErr = e.message ?: if (archived) s(R.string.swipe_archive_failed) else s(R.string.swipe_restore_failed)
             } finally {
                 archivingKey = null
             }
@@ -794,12 +817,13 @@ private fun ListScreen(
         }
     }
     val hasFilter = statusFilter != StatusFilter.ALL || projectFilter != null
-    val activeFilterLabel = remember(statusFilter, projectFilter) {
+    val langTag = L10n.langTag
+    val activeFilterLabel = remember(statusFilter, projectFilter, langTag) {
         buildList {
             if (statusFilter != StatusFilter.ALL) add(statusFilter.label)
             when (projectFilter) {
                 null -> {}
-                "" -> add("未归类")
+                "" -> add(s(R.string.unclassified))
                 else -> add(projectFilter)
             }
         }.joinToString(" · ")
@@ -841,13 +865,13 @@ private fun ListScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                             CompactChip(
                                 onClick = { confirmSwipeChat = null },
-                                label = { Text("取消", maxLines = 1, fontSize = 11.sp) },
+                                label = { Text(s(R.string.cancel), maxLines = 1, fontSize = 11.sp) },
                                 colors = ChipDefaults.secondaryChipColors(),
                                 modifier = Modifier.weight(1f),
                             )
                             CompactChip(
                                 onClick = { performArchive(c, archived = true) },
-                                label = { Text("归档", maxLines = 1, fontSize = 11.sp) },
+                                label = { Text(s(R.string.act_archive), maxLines = 1, fontSize = 11.sp) },
                                 colors = ChipDefaults.primaryChipColors(backgroundColor = Color(0xFFC94A38)),
                                 modifier = Modifier.weight(1f),
                             )
@@ -919,7 +943,7 @@ private fun ListScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        "＋ 新建对话",
+                        s(R.string.new_chat_btn),
                         color = Color.White,
                         fontSize = 11.sp,
                         lineHeight = 13.sp,
@@ -1002,15 +1026,15 @@ private fun ListScreen(
         if (value != null && chats.isEmpty()) {
             if (chatsLoading) {
                 item { CircularProgressIndicator() }
-                item { Note("正在加载对话列表…") }
+                item { Note(s(R.string.boot_loading_chats)) }
             } else {
-                val emptyHint = if (isArchivedView) "没有已归档的对话" else if (hasFilter) "当前筛选下没有对话" else "没有对话"
+                val emptyHint = if (isArchivedView) s(R.string.empty_archived) else if (hasFilter) s(R.string.empty_filtered) else s(R.string.empty_chats)
                 item { Note(emptyHint) }
                 if (hasFilter) {
                     item(key = "filter_empty_reset") {
                         CompactChip(
                             onClick = onResetFilter,
-                            label = { Text("重置筛选", fontSize = 11.sp) },
+                            label = { Text(s(R.string.reset_filter), fontSize = 11.sp) },
                             colors = ChipDefaults.outlinedChipColors(contentColor = Faint),
                             border = ChipDefaults.outlinedChipBorder(borderColor = Line),
                         )
@@ -1023,15 +1047,15 @@ private fun ListScreen(
             val pendingChats = chats.filter { !it.pinned && (it.waiting || it.tone == "alert") }
             val recentChats = chats.filter { !it.pinned && !it.waiting && it.tone != "alert" }
             if (pinnedChats.isNotEmpty()) {
-                item(key = "sec_pinned") { HomeSectionLabel("置顶", Faint) }
+                item(key = "sec_pinned") { HomeSectionLabel(s(R.string.section_pinned), Faint) }
                 addChatRows(pinnedChats)
             }
             if (pendingChats.isNotEmpty()) {
-                item(key = "sec_pending") { HomeSectionLabel("待处理", Amber) }
+                item(key = "sec_pending") { HomeSectionLabel(s(R.string.section_pending), Amber) }
                 addChatRows(pendingChats)
             }
             if (recentChats.isNotEmpty()) {
-                item(key = "sec_recent") { HomeSectionLabel("最近", Faint) }
+                item(key = "sec_recent") { HomeSectionLabel(s(R.string.section_recent), Faint) }
                 addChatRows(recentChats)
             }
         } else {
@@ -1059,7 +1083,7 @@ private fun ListScreen(
                             }
                         }
                     },
-                    label = { Text("加载更多对话", fontSize = 12.sp) },
+                    label = { Text(s(R.string.load_more_chats), fontSize = 12.sp) },
                     colors = ChipDefaults.outlinedChipColors(contentColor = Color.White),
                     border = ChipDefaults.outlinedChipBorder(borderColor = Line),
                 )
@@ -1113,12 +1137,12 @@ private fun GearIcon(tint: Color) {
 }
 
 private fun formatModelSummary(info: NewChatInfo?): String {
-    if (info == null || info.waiting) return "读取中…"
+    if (info == null || info.waiting) return s(R.string.loading)
     return listOfNotNull(
         info.modelName.takeIf { it.isNotEmpty() },
         info.effort.takeIf { it.isNotEmpty() },
         if (info.showRuntime && info.runtime.isNotEmpty()) runtimeLabel(info.runtime) else null,
-    ).joinToString(" · ").ifEmpty { "默认模型" }
+    ).joinToString(" · ").ifEmpty { s(R.string.default_model) }
 }
 
 @Composable
@@ -1126,6 +1150,7 @@ private fun SettingsScreen(
     sub: String,
     newChatInfo: NewChatInfo?,
     onOpenStatus: () -> Unit,
+    onOpenLanguage: () -> Unit,
     onPickModel: (String) -> Unit,
     onPickStation: () -> Unit,
     onDone: () -> Unit,
@@ -1137,20 +1162,20 @@ private fun SettingsScreen(
     val modelSubtitle = if (station != null) {
         "${station.name} · ${formatModelSummary(newChatInfo)}"
     } else if (newChatInfo == null) {
-        "读取中…"
+        s(R.string.loading)
     } else {
-        "没有在线 Station"
+        s(R.string.no_online_station)
     }
 
     Page(state = rememberScalingLazyListState(initialCenterItemIndex = 0, initialCenterItemScrollOffset = 0), topAligned = true) {
         item(key = "settings_hdr") {
-            Text("设置", color = Color(0xFFE5E7EB), fontSize = 11.5.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(vertical = 1.dp))
+            Text(s(R.string.settings_title), color = Color(0xFFE5E7EB), fontSize = 11.5.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(vertical = 1.dp))
         }
         item(key = "settings_status") {
             Box(Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
                 SettingsRowCard(
-                    title = "机器与任务状态",
-                    subtitle = "查看 Station 与后台任务",
+                    title = s(R.string.settings_status_title),
+                    subtitle = s(R.string.settings_status_sub),
                     onClick = onOpenStatus,
                 )
             }
@@ -1165,13 +1190,20 @@ private fun SettingsScreen(
         }
         item(key = "settings_model") {
             SettingsRowCard(
-                title = "默认新建模型",
+                title = s(R.string.settings_model_title),
                 subtitle = modelSubtitle,
                 enabled = newChatInfo != null && !newChatInfo.waiting && (station != null || newChatInfo.stations.isNotEmpty()),
                 onClick = {
                     if (station != null && !newChatInfo.presetModel) onPickModel(station.station)
                     else onPickStation()
                 },
+            )
+        }
+        item(key = "settings_language") {
+            SettingsRowCard(
+                title = s(R.string.settings_language_title),
+                subtitle = L10n.currentSummary(),
+                onClick = onOpenLanguage,
             )
         }
         item(key = "settings_signout") {
@@ -1182,7 +1214,39 @@ private fun SettingsScreen(
                             .onFailure { Log.w("sfwatch", "signOut: $it") }
                     }
                 },
-                label = { Text("退出登录", fontSize = 11.sp) },
+                label = { Text(s(R.string.settings_sign_out), fontSize = 11.sp) },
+                colors = ChipDefaults.childChipColors(contentColor = Faint),
+            )
+        }
+    }
+}
+
+@Composable
+private fun LanguagePickScreen(onDone: () -> Unit) {
+    val context = LocalContext.current
+    val current = L10n.mode
+    Page {
+        item { ListHeader { Text(s(R.string.settings_language_title), maxLines = 1) } }
+        for (m in LangMode.entries) {
+            val selected = m == current
+            val sub = if (m == LangMode.AUTO) L10n.systemLanguageName() else ""
+            item(key = "lang:${m.name}") {
+                Chip(
+                    onClick = {
+                        L10n.setMode(context, m)
+                        onDone()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text(L10n.modeLabel(m), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    secondaryLabel = if (sub.isNotEmpty()) ({ Text(sub, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }) else null,
+                    colors = if (selected) ChipDefaults.primaryChipColors(backgroundColor = Orange) else ChipDefaults.secondaryChipColors(),
+                )
+            }
+        }
+        item(key = "lang_back") {
+            CompactChip(
+                onClick = onDone,
+                label = { Text(s(R.string.back), fontSize = 11.sp) },
                 colors = ChipDefaults.childChipColors(contentColor = Faint),
             )
         }
@@ -1243,7 +1307,7 @@ private fun WorkspacePickScreen(
     onDone: () -> Unit,
 ) {
     Page {
-        item { ListHeader { Text("选择空间") } }
+        item { ListHeader { Text(s(R.string.pick_workspace)) } }
         for ((id, wsName) in workspaces) {
             val selected = id == currentId
             item(key = "ws:$id") {
@@ -1251,7 +1315,7 @@ private fun WorkspacePickScreen(
                     onClick = { onSelect(id) },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text(wsName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    secondaryLabel = if (selected) ({ Text("当前空间", fontSize = 11.sp) }) else null,
+                    secondaryLabel = if (selected) ({ Text(s(R.string.current_workspace), fontSize = 11.sp) }) else null,
                     colors = if (selected) ChipDefaults.primaryChipColors(backgroundColor = Orange) else ChipDefaults.secondaryChipColors(),
                 )
             }
@@ -1259,7 +1323,7 @@ private fun WorkspacePickScreen(
         item(key = "ws_back") {
             CompactChip(
                 onClick = onDone,
-                label = { Text("返回", fontSize = 11.sp) },
+                label = { Text(s(R.string.back), fontSize = 11.sp) },
                 colors = ChipDefaults.childChipColors(contentColor = Faint),
             )
         }
@@ -1272,36 +1336,36 @@ private fun UpdateActionButton(state: UpdateState, context: android.content.Cont
         UpdateState.Idle, UpdateState.Checking, UpdateState.UpToDate -> {
             val checking = state is UpdateState.Checking
             SettingsRowCard(
-                title = "检查更新",
+                title = s(R.string.upd_check_title),
                 subtitle = when (state) {
-                    UpdateState.Checking -> "正在检查更新…"
-                    UpdateState.UpToDate -> "当前 v${BuildConfig.VERSION_NAME} · 已是最新"
-                    else -> "当前 v${BuildConfig.VERSION_NAME}"
+                    UpdateState.Checking -> s(R.string.upd_checking)
+                    UpdateState.UpToDate -> s(R.string.upd_up_to_date, BuildConfig.VERSION_NAME)
+                    else -> s(R.string.upd_current_ver, BuildConfig.VERSION_NAME)
                 },
                 enabled = !checking,
                 onClick = { if (!checking) Updates.checkNow(context) },
             )
         }
         is UpdateState.Available -> SettingsRowCard(
-            title = "发现新版本 v${state.release.versionName}",
-            subtitle = "点此原地下载 (${formatBytes(state.release.size)})",
+            title = s(R.string.upd_available_title, state.release.versionName),
+            subtitle = s(R.string.upd_available_sub, formatBytes(state.release.size)),
             subtitleColor = Color(0xFFF4976C),
             borderColor = Orange.copy(alpha = 0.6f),
             bgColor = Color(0xFF1E1917),
             onClick = { Updates.downloadNow(context) },
         )
         is UpdateState.Downloading -> SettingsRowCard(
-            title = "正在下载 v${state.release.versionName} (${state.percent}%)",
-            subtitle = "下载完成后可直接点此安装",
+            title = s(R.string.upd_downloading_title, state.release.versionName, state.percent),
+            subtitle = s(R.string.upd_downloading_sub),
             subtitleColor = Color(0xFFF4976C),
             borderColor = Orange.copy(alpha = 0.45f),
             enabled = false,
             onClick = {},
         )
         is UpdateState.Ready -> {
-            val sub = state.release.notes.lineSequence().firstOrNull { it.isNotBlank() }?.trim() ?: "安装包已就绪，点此安装"
+            val sub = state.release.notes.lineSequence().firstOrNull { it.isNotBlank() }?.trim() ?: s(R.string.upd_ready_sub)
             SettingsRowCard(
-                title = "更新到 v${state.release.versionName}",
+                title = s(R.string.upd_ready_title, state.release.versionName),
                 subtitle = sub,
                 subtitleColor = Color(0xFF8BE2A2),
                 borderColor = Green.copy(alpha = 0.7f),
@@ -1310,20 +1374,20 @@ private fun UpdateActionButton(state: UpdateState, context: android.content.Cont
             )
         }
         is UpdateState.NeedPermission -> SettingsRowCard(
-            title = "需要安装权限 · 点此重试",
-            subtitle = if (state.settingsUnavailable) "手表无设置页，需电脑执行一次 appops 赋权" else "请在系统页允许安装未知应用后返回",
+            title = s(R.string.upd_need_perm_title),
+            subtitle = if (state.settingsUnavailable) s(R.string.upd_need_perm_no_settings) else s(R.string.upd_need_perm_sub),
             subtitleColor = Amber,
             borderColor = Amber.copy(alpha = 0.7f),
             bgColor = PendingBg,
             onClick = { Updates.install(context) },
         )
         is UpdateState.Installing -> SettingsRowCard(
-            title = "正在安装 v${state.release.versionName}…",
-            subtitle = "请确认系统弹窗；无响应点此重试",
+            title = s(R.string.upd_installing_title, state.release.versionName),
+            subtitle = s(R.string.upd_installing_sub),
             onClick = { Updates.install(context) },
         )
         is UpdateState.Error -> SettingsRowCard(
-            title = "更新出错 · 点此重试",
+            title = s(R.string.upd_error_title),
             subtitle = state.message,
             subtitleColor = Amber,
             borderColor = Amber.copy(alpha = 0.6f),
@@ -1349,9 +1413,9 @@ private fun SwipeableChatRow(
     val canSwipe = c.swipeArchive || c.archived
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val revealPx = with(density) { 64.dp.toPx() }
-    val triggerPx = with(density) { 108.dp.toPx() }
-    val maxDragPx = with(density) { 140.dp.toPx() }
+    val revealPx = with(density) { 74.dp.toPx() }
+    val triggerPx = with(density) { 112.dp.toPx() }
+    val maxDragPx = with(density) { 144.dp.toPx() }
     val offsetX = remember(c.key) { Animatable(0f) }
 
     LaunchedEffect(isRevealed) {
@@ -1368,11 +1432,11 @@ private fun SwipeableChatRow(
                 else -> Color(0xFFC94A38)
             }
             val actionText = when {
-                busy -> "处理中"
-                c.archived && willAutoTrigger -> "松手恢复"
-                c.archived -> "恢复"
-                willAutoTrigger -> "松手归档"
-                else -> "归档"
+                busy -> s(R.string.working)
+                c.archived && willAutoTrigger -> s(R.string.swipe_release_restore)
+                c.archived -> s(R.string.swipe_restore)
+                willAutoTrigger -> s(R.string.swipe_release_archive)
+                else -> s(R.string.swipe_archive)
             }
             Box(
                 modifier = Modifier
@@ -1462,7 +1526,7 @@ private fun ChatChip(c: Chat, isScrolling: Boolean, onClick: () -> Unit) {
     }
     val subtitle = when {
         c.line.isNotEmpty() -> c.line.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
-        c.working -> "处理中"
+        c.working -> s(R.string.working)
         c.dayLabel.isNotEmpty() -> c.dayLabel
         else -> ""
     }
@@ -1518,7 +1582,7 @@ private fun ChatChip(c: Chat, isScrolling: Boolean, onClick: () -> Unit) {
             )
             if (c.pinned) {
                 Text(
-                    "置顶",
+                    s(R.string.badge_pinned),
                     color = Color(0xFF8C93A0),
                     fontSize = 9.sp,
                     lineHeight = 11.sp,
@@ -1541,8 +1605,6 @@ private fun ChatChip(c: Chat, isScrolling: Boolean, onClick: () -> Unit) {
 }
 
 // --- one chat: the core's `chat` topic, what its agent is doing (`agentCard`), its card, quick replies ---
-
-private val QUICK = listOf("行", "还是不行")
 
 @Composable
 private fun ChatScreen(
@@ -1653,7 +1715,7 @@ private fun ChatScreen(
             if (fallbackKey.isNotEmpty()) put("session", fallbackKey)
         }
         act(
-            what = if (targetArchived) "归档" else "取消归档",
+            what = if (targetArchived) s(R.string.act_archive) else s(R.string.act_unarchive),
             name = "chat.archive",
             params = p,
             afterSuccess = { if (targetArchived) onDone() },
@@ -1672,13 +1734,13 @@ private fun ChatScreen(
                             try {
                                 Core.call("chat.older", JSONObject().put("station", chat.station).put("thread", effectiveThread))
                             } catch (e: Exception) {
-                                olderErr = e.message ?: "加载失败"
+                                olderErr = e.message ?: s(R.string.load_failed)
                             }
                             loadingOlder = false
                         }
                     },
                     enabled = !reading,
-                    label = { Text(if (reading) "加载中…" else "加载更早消息", fontSize = 12.sp) },
+                    label = { Text(if (reading) s(R.string.loading_dots) else s(R.string.load_older_msgs), fontSize = 12.sp) },
                     colors = ChipDefaults.outlinedChipColors(contentColor = Color.White),
                     border = ChipDefaults.outlinedChipBorder(borderColor = Line),
                 )
@@ -1699,8 +1761,8 @@ private fun ChatScreen(
             OutboxBubble(
                 item = ob,
                 busy = busy != null,
-                onRetry = { act("重试发送", "chat.retry", outboxActionParams(ob.id)) },
-                onDiscard = { act("取消发送", "chat.discard", outboxActionParams(ob.id)) },
+                onRetry = { act(s(R.string.act_retry_send), "chat.retry", outboxActionParams(ob.id)) },
+                onDiscard = { act(s(R.string.act_discard_send), "chat.discard", outboxActionParams(ob.id)) },
             )
         }
         if (opened?.newer == true && effectiveThread > 0L) {
@@ -1713,13 +1775,13 @@ private fun ChatScreen(
                                 Core.call("chat.latest", JSONObject().put("station", chat.station).put("thread", effectiveThread))
                                 scrollToEnd = true
                             } catch (e: Exception) {
-                                error = e.message ?: "跳转失败"
+                                error = e.message ?: s(R.string.jump_failed)
                             }
                             loadingNewer = false
                         }
                     },
                     enabled = !loadingNewer,
-                    label = { Text(if (loadingNewer) "跳转中…" else "回到最新消息", fontSize = 12.sp) },
+                    label = { Text(if (loadingNewer) s(R.string.jumping) else s(R.string.back_to_latest), fontSize = 12.sp) },
                     colors = ChipDefaults.outlinedChipColors(contentColor = Orange),
                     border = ChipDefaults.outlinedChipBorder(borderColor = Orange),
                 )
@@ -1732,7 +1794,7 @@ private fun ChatScreen(
                     doing = doing,
                 )
             }
-        } else if (opened?.pending == true) item { Note("正在创建会话…", Faint) }
+        } else if (opened?.pending == true) item { Note(s(R.string.creating_session), Faint) }
         else if (!opened?.stateText.isNullOrEmpty() && opened?.decisionCard == null) item { Note(opened!!.stateText, Faint) }
         if (opened != null) {
             addDecisionAndAskItems(
@@ -1746,19 +1808,19 @@ private fun ChatScreen(
             )
         }
         error?.let { item { Note(it, Amber) } }
-        busy?.let { item { Note("处理中：$it") } }
-        item { Section("回复", Faint) }
+        busy?.let { item { Note(s(R.string.busy_fmt, it)) } }
+        item { Section(s(R.string.section_reply), Faint) }
         item {
             Chip(
                 onClick = { onWrite(currentChat) },
                 enabled = busy == null,
-                label = { Text("写回复…") },
-                secondaryLabel = { Text("键盘或语音", fontSize = 11.sp) },
+                label = { Text(s(R.string.write_reply)) },
+                secondaryLabel = { Text(s(R.string.write_reply_sub), fontSize = 11.sp) },
                 colors = ChipDefaults.primaryChipColors(backgroundColor = Orange),
                 modifier = Modifier.fillMaxWidth(),
             )
         }
-        for (pair in QUICK.chunked(2)) item {
+        for (pair in L10n.quickReplies().chunked(2)) item {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
                 for (q in pair) CompactChip(
                     onClick = { act(q, "chat.send", sendTextParams(q)) },
@@ -1771,15 +1833,15 @@ private fun ChatScreen(
             }
         }
         if (opened != null) {
-            item { Section("配置与操作", Faint) }
+            item { Section(s(R.string.section_actions), Faint) }
             if (agent != null) {
                 item(key = "act_history") {
                     Chip(
                         onClick = { onOpenHistory(currentChat, agent.key) },
                         enabled = busy == null,
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("执行步骤", maxLines = 1) },
-                        secondaryLabel = { Text("按需查看工具调用与思考", fontSize = 11.sp) },
+                        label = { Text(s(R.string.action_history), maxLines = 1) },
+                        secondaryLabel = { Text(s(R.string.action_history_sub), fontSize = 11.sp) },
                         colors = ChipDefaults.secondaryChipColors(),
                     )
                 }
@@ -1788,7 +1850,7 @@ private fun ChatScreen(
                         onClick = { onPickModel(currentChat, agent.key) },
                         enabled = busy == null,
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("调整模型", maxLines = 1) },
+                        label = { Text(s(R.string.action_model), maxLines = 1) },
                         secondaryLabel = if (modelSummary.isNotEmpty()) ({ Text(modelSummary, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp) }) else null,
                         colors = ChipDefaults.secondaryChipColors(),
                     )
@@ -1804,11 +1866,11 @@ private fun ChatScreen(
                                 .put("session", fallbackKey)
                                 .put("pinned", !isPinned)
                             if (effectiveThread > 0L) p.put("thread", effectiveThread)
-                            act(if (isPinned) "取消置顶" else "置顶", "chat.pin", p)
+                            act(if (isPinned) s(R.string.act_unpin) else s(R.string.act_pin), "chat.pin", p)
                         },
                         enabled = busy == null,
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text(if (isPinned) "取消置顶" else "置顶对话", maxLines = 1) },
+                        label = { Text(if (isPinned) s(R.string.action_unpin) else s(R.string.action_pin), maxLines = 1) },
                         colors = ChipDefaults.secondaryChipColors(),
                     )
                 }
@@ -1817,21 +1879,21 @@ private fun ChatScreen(
                 val isArchived = opened.archived
                 if (confirmArchive) {
                     item(key = "act_archive_warn") {
-                        Note(opened.watchAsk.ifEmpty { "归档会停掉该对话的后台监控，确定归档？" }, Amber)
+                        Note(opened.watchAsk.ifEmpty { s(R.string.archive_confirm_warn) }, Amber)
                     }
                     item(key = "act_archive_confirm") {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
                             CompactChip(
                                 onClick = { doArchive(true) },
                                 enabled = busy == null,
-                                label = { Text("确认归档", fontSize = 11.sp) },
+                                label = { Text(s(R.string.archive_confirm_btn), fontSize = 11.sp) },
                                 colors = ChipDefaults.primaryChipColors(backgroundColor = Red),
                                 modifier = Modifier.weight(1f),
                             )
                             CompactChip(
                                 onClick = { confirmArchive = false },
                                 enabled = busy == null,
-                                label = { Text("取消", fontSize = 11.sp) },
+                                label = { Text(s(R.string.cancel), fontSize = 11.sp) },
                                 colors = ChipDefaults.outlinedChipColors(contentColor = Color.White),
                                 border = ChipDefaults.outlinedChipBorder(borderColor = Line),
                                 modifier = Modifier.weight(1f),
@@ -1841,8 +1903,8 @@ private fun ChatScreen(
                 } else {
                     item(key = "act_archive") {
                         val sub = when {
-                            isArchived -> "当前已归档"
-                            opened.archivable -> "已完结 · 建议归档"
+                            isArchived -> s(R.string.archive_sub_archived)
+                            opened.archivable -> s(R.string.archive_sub_archivable)
                             opened.watchText.isNotEmpty() -> opened.watchText
                             else -> ""
                         }
@@ -1856,7 +1918,7 @@ private fun ChatScreen(
                             },
                             enabled = busy == null,
                             modifier = Modifier.fillMaxWidth(),
-                            label = { Text(if (isArchived) "取消归档" else "归档对话", maxLines = 1) },
+                            label = { Text(if (isArchived) s(R.string.action_unarchive) else s(R.string.action_archive), maxLines = 1) },
                             secondaryLabel = if (sub.isNotEmpty()) ({ Text(sub, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.sp) }) else null,
                             colors = if (!isArchived && opened.archivable) {
                                 ChipDefaults.outlinedChipColors(contentColor = Amber)
@@ -1869,7 +1931,7 @@ private fun ChatScreen(
                 }
             }
         }
-        item { CompactChip(onClick = onDone, label = { Text("返回列表", fontSize = 12.sp) }, colors = ChipDefaults.childChipColors(contentColor = Faint)) }
+        item { CompactChip(onClick = onDone, label = { Text(s(R.string.back_to_list), fontSize = 12.sp) }, colors = ChipDefaults.childChipColors(contentColor = Faint)) }
     }
 }
 
@@ -1895,7 +1957,7 @@ private fun Working(seconds: Long, doing: String?) {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 2.dp, indicatorColor = Orange)
-            Text("agent 正在处理 · %d:%02d".format(seconds / 60, seconds % 60), color = Orange, fontSize = 12.sp, modifier = Modifier.padding(start = 6.dp))
+            Text(s(R.string.working_fmt, seconds / 60, seconds % 60), color = Orange, fontSize = 12.sp, modifier = Modifier.padding(start = 6.dp))
         }
         if (!doing.isNullOrBlank()) {
             Text(doing, color = Faint, fontSize = 11.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
@@ -1914,7 +1976,7 @@ private fun EntryBubble(
         Modifier.fillMaxWidth().padding(horizontal = 4.dp).background(if (e.agent) Bubble else Mine, RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
     ) {
         Text(
-            if (e.sending) "${e.author} · 发送中" else e.author,
+            if (e.sending) s(R.string.sending_author, e.author) else e.author,
             fontSize = 10.sp,
             color = if (e.sending) Faint else if (e.agent) Orange else Amber,
             fontWeight = FontWeight.Medium,
@@ -1974,7 +2036,7 @@ private fun LazyImageAttachment(
             try {
                 bitmap = Images.load(station, sessionKey, attachment.storedName, full = false)
             } catch (e: Exception) {
-                error = e.message ?: "加载失败"
+                error = e.message ?: s(R.string.load_failed)
             }
             loading = false
         }
@@ -1999,7 +2061,7 @@ private fun LazyImageAttachment(
                     .clickable(onClick = onOpen),
             )
             Text(
-                "${attachment.name} · 点击放大",
+                s(R.string.img_tap_zoom, attachment.name),
                 fontSize = 10.sp,
                 color = Faint,
                 maxLines = 1,
@@ -2031,13 +2093,13 @@ private fun LazyImageAttachment(
             if (loading) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 3.dp)) {
                     CircularProgressIndicator(modifier = Modifier.size(10.dp), strokeWidth = 1.5.dp, indicatorColor = Orange)
-                    Text("加载图片中…", fontSize = 10.sp, color = Orange, modifier = Modifier.padding(start = 5.dp))
+                    Text(s(R.string.img_loading), fontSize = 10.sp, color = Orange, modifier = Modifier.padding(start = 5.dp))
                 }
             } else if (error != null) {
-                Text("加载失败（点击重试）· $error", fontSize = 10.sp, color = Amber, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+                Text(s(R.string.img_load_retry, error!!), fontSize = 10.sp, color = Amber, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
             } else {
                 Text(
-                    if (meta.isNotEmpty()) "点击加载图片 · $meta" else "点击加载图片",
+                    if (meta.isNotEmpty()) s(R.string.img_tap_load_meta, meta) else s(R.string.img_tap_load),
                     fontSize = 10.sp,
                     color = Orange,
                     maxLines = 1,
@@ -2081,7 +2143,7 @@ private fun ImageViewerOverlay(
                 bitmap = Images.load(station, sessionKey, attachment.storedName, full = true)
                 isFullLoaded = true
             } catch (e: Exception) {
-                error = e.message ?: "加载原图失败"
+                error = e.message ?: s(R.string.img_full_failed)
                 useFull = false
             }
             loading = false
@@ -2091,7 +2153,7 @@ private fun ImageViewerOverlay(
             try {
                 bitmap = Images.load(station, sessionKey, attachment.storedName, full = false)
             } catch (e: Exception) {
-                error = e.message ?: "加载失败"
+                error = e.message ?: s(R.string.load_failed)
             }
             loading = false
         }
@@ -2210,7 +2272,7 @@ private fun ImageViewerOverlay(
                                 )
                             } else if (!isFullLoaded && !loading) {
                                 Text(
-                                    "原图",
+                                    s(R.string.img_original),
                                     fontSize = 11.sp,
                                     color = Orange,
                                     modifier = Modifier
@@ -2221,7 +2283,7 @@ private fun ImageViewerOverlay(
                                 )
                             }
                             Text(
-                                "返回",
+                                s(R.string.back),
                                 fontSize = 11.sp,
                                 color = Color.White,
                                 modifier = Modifier
@@ -2266,7 +2328,7 @@ private fun NewChatScreen(
                 if (info.next.isNotEmpty()) req.put("key", info.next)
                 val created = Core.call("newChat.create", req) as? JSONObject
                 val key = created?.optString("key").orEmpty()
-                if (key.isEmpty()) throw IllegalStateException("未返回新会话标识")
+                if (key.isEmpty()) throw IllegalStateException(s(R.string.new_chat_no_key))
                 if (trimmed.isNotEmpty()) {
                     Core.call("chat.send", JSONObject().put("station", st.station).put("session", key).put("text", trimmed))
                 }
@@ -2274,7 +2336,7 @@ private fun NewChatScreen(
                     Chat(
                         station = st.station,
                         thread = 0L,
-                        title = "新对话",
+                        title = s(R.string.new_chat_title),
                         line = trimmed,
                         tone = if (trimmed.isNotEmpty()) "busy" else "done",
                         unread = false,
@@ -2284,20 +2346,20 @@ private fun NewChatScreen(
                     ),
                 )
             } catch (e: Exception) {
-                error = e.message ?: "新建对话失败"
+                error = e.message ?: s(R.string.new_chat_failed)
                 creating = false
             }
         }
     }
     val stationText = when {
-        info == null -> "读取中…"
-        info.station == null -> "没有在线 Station"
-        info.autoStation -> "自动 · ${info.station.name}"
+        info == null -> s(R.string.loading)
+        info.station == null -> s(R.string.no_online_station)
+        info.autoStation -> s(R.string.station_auto_fmt, info.station.name)
         else -> info.station.name
     }
     val modelSummary = formatModelSummary(info)
     Page(state = rememberScalingLazyListState(initialCenterItemIndex = 0, initialCenterItemScrollOffset = 0), topAligned = true) {
-        item { Text("新建对话", color = Color(0xFFE5E7EB), fontSize = 11.5.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(vertical = 1.dp)) }
+        item { Text(s(R.string.new_chat_title), color = Color(0xFFE5E7EB), fontSize = 11.5.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(vertical = 1.dp)) }
         if (topicErr != null) item { Note(topicErr, Amber) }
         else if (info == null) item { CircularProgressIndicator() }
         if (info != null) {
@@ -2313,7 +2375,7 @@ private fun NewChatScreen(
                         .padding(horizontal = 10.dp, vertical = 7.5.dp),
                 ) {
                     if (text.isEmpty()) {
-                        Text("点此输入或用输入法语音（可留空）", color = Faint, fontSize = 10.5.sp, lineHeight = 13.sp)
+                        Text(s(R.string.new_chat_placeholder), color = Faint, fontSize = 10.5.sp, lineHeight = 13.sp)
                     }
                     BasicTextField(
                         value = text,
@@ -2342,7 +2404,7 @@ private fun NewChatScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        if (creating) "创建中…" else if (text.isNotBlank()) "发送并新建" else "新建对话",
+                        if (creating) s(R.string.new_chat_creating) else if (text.isNotBlank()) s(R.string.new_chat_send_create) else s(R.string.new_chat_title),
                         color = if (canStart) Color.White else Color(0xFF9E8A80),
                         fontSize = 11.sp,
                         lineHeight = 13.sp,
@@ -2353,7 +2415,7 @@ private fun NewChatScreen(
             }
             item(key = "new_model_cfg") {
                 SettingsRowCard(
-                    title = "模型 · 深度 · 运行时",
+                    title = s(R.string.new_chat_model_cfg),
                     subtitle = modelSummary,
                     enabled = !creating && info.station != null && !info.waiting && !info.presetModel,
                     onClick = { info.station?.let { onPickModel(it.station) } },
@@ -2361,14 +2423,14 @@ private fun NewChatScreen(
             }
             item(key = "new_station_cfg") {
                 SettingsRowCard(
-                    title = "运行机器",
+                    title = s(R.string.new_chat_station_cfg),
                     subtitle = stationText,
                     enabled = !creating && !info.presetStations && (info.stations.isNotEmpty() || info.autoPoolCount > 0),
                     onClick = onPickStation,
                 )
             }
         }
-        item { CompactChip(onClick = onCancel, label = { Text("取消", fontSize = 12.sp) }, colors = ChipDefaults.childChipColors(contentColor = Faint)) }
+        item { CompactChip(onClick = onCancel, label = { Text(s(R.string.cancel), fontSize = 12.sp) }, colors = ChipDefaults.childChipColors(contentColor = Faint)) }
     }
 }
 
@@ -2392,13 +2454,13 @@ private fun StationPickScreen(
                 Core.call("newChat.pick", params.put("scope", workspace))
                 onDone()
             } catch (e: Exception) {
-                error = e.message ?: "切换失败"
+                error = e.message ?: s(R.string.switch_failed)
                 busy = false
             }
         }
     }
     Page {
-        item { ListHeader { Text("选择 Station", maxLines = 1) } }
+        item { ListHeader { Text(s(R.string.pick_station_title), maxLines = 1) } }
         if (topicErr != null) item { Note(topicErr, Amber) }
         else if (info == null) item { CircularProgressIndicator() }
         error?.let { item { Note(it, Amber) } }
@@ -2409,14 +2471,14 @@ private fun StationPickScreen(
                         onClick = { pick(JSONObject().put("autoStation", true)) },
                         enabled = !busy,
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("自动分配", maxLines = 1) },
-                        secondaryLabel = { Text("${info.autoPoolCount} 台在线机器", fontSize = 11.sp) },
+                        label = { Text(s(R.string.pick_station_auto), maxLines = 1) },
+                        secondaryLabel = { Text(s(R.string.pick_station_online_count, info.autoPoolCount), fontSize = 11.sp) },
                         colors = if (info.autoStation) ChipDefaults.primaryChipColors(backgroundColor = Orange) else ChipDefaults.secondaryChipColors(),
                     )
                 }
             }
             if (info.stations.isEmpty()) {
-                item { Note("当前没有在线 Station", Amber) }
+                item { Note(s(R.string.pick_station_none), Amber) }
             }
             for (st in info.stations) {
                 val selected = !info.autoStation && info.station?.id == st.id
@@ -2426,13 +2488,13 @@ private fun StationPickScreen(
                         enabled = !busy,
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text(st.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        secondaryLabel = { Text(if (selected) "当前选中" else if (st.online) "在线" else "离线", fontSize = 11.sp) },
+                        secondaryLabel = { Text(if (selected) s(R.string.pick_station_selected) else if (st.online) s(R.string.status_online) else s(R.string.status_offline), fontSize = 11.sp) },
                         colors = if (selected) ChipDefaults.primaryChipColors(backgroundColor = Orange) else ChipDefaults.secondaryChipColors(),
                     )
                 }
             }
         }
-        item { CompactChip(onClick = onDone, label = { Text("返回", fontSize = 12.sp) }, colors = ChipDefaults.childChipColors(contentColor = Faint)) }
+        item { CompactChip(onClick = onDone, label = { Text(s(R.string.back), fontSize = 12.sp) }, colors = ChipDefaults.childChipColors(contentColor = Faint)) }
     }
 }
 
@@ -2458,7 +2520,7 @@ private fun ModelPickScreen(
             try {
                 Core.call("pick.set", extra.put("station", station).put("of", of))
             } catch (e: Exception) {
-                error = e.message ?: "设置失败"
+                error = e.message ?: s(R.string.model_set_failed)
             }
         }
     }
@@ -2471,7 +2533,7 @@ private fun ModelPickScreen(
                 Core.call("pick.save", extra.put("station", station).put("of", of))
                 onDone()
             } catch (e: Exception) {
-                error = e.message ?: "保存失败"
+                error = e.message ?: s(R.string.model_save_failed)
                 saving = false
             }
         }
@@ -2484,7 +2546,7 @@ private fun ModelPickScreen(
         if (pick != null) {
             val currentLine = listOfNotNull(
                 pick.modelText.takeIf { it.isNotEmpty() },
-                pick.draftEffort.takeIf { it.isNotEmpty() } ?: if (pick.efforts.isNotEmpty()) "默认深度" else null,
+                pick.draftEffort.takeIf { it.isNotEmpty() } ?: if (pick.efforts.isNotEmpty()) s(R.string.model_default_effort) else null,
                 pick.draftRuntime.takeIf { it.isNotEmpty() }?.let { runtimeLabel(it) },
             ).joinToString(" · ")
             if (currentLine.isNotEmpty()) item { Note(currentLine, Color.White) }
@@ -2494,14 +2556,14 @@ private fun ModelPickScreen(
                     onClick = { save() },
                     enabled = pick.changed && !saving,
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text(if (saving) "保存中…" else if (pick.changed) "应用配置" else "当前已生效") },
+                    label = { Text(if (saving) s(R.string.model_saving) else if (pick.changed) s(R.string.model_apply) else s(R.string.model_applied)) },
                     colors = if (pick.changed) ChipDefaults.primaryChipColors(backgroundColor = Orange)
                     else ChipDefaults.outlinedChipColors(contentColor = Faint),
                     border = if (pick.changed) ChipDefaults.chipBorder() else ChipDefaults.outlinedChipBorder(borderColor = Line),
                 )
             }
             if (pick.combos.isNotEmpty()) {
-                item { Section("常用", Faint) }
+                item { Section(s(R.string.model_sec_combos), Faint) }
                 for ((idx, c) in pick.combos.take(5).withIndex()) {
                     item(key = "combo:$idx:${c.model}:${c.runtime}:${c.effort}") {
                         Chip(
@@ -2521,7 +2583,7 @@ private fun ModelPickScreen(
                 }
             }
             if (pick.options.isNotEmpty()) {
-                item { Section("模型", Faint) }
+                item { Section(s(R.string.model_sec_models), Faint) }
                 val ordered = pick.options.sortedByDescending { it.liked }
                 for (o in ordered) {
                     val selected = o.model == pick.draftModel
@@ -2538,7 +2600,7 @@ private fun ModelPickScreen(
                 }
             }
             if (pick.efforts.isNotEmpty()) {
-                item { Section("思考深度", Faint) }
+                item { Section(s(R.string.model_sec_effort), Faint) }
                 val allEfforts = listOf("") + pick.efforts
                 for (pair in allEfforts.chunked(2)) {
                     item(key = "eff:${pair.joinToString(",")}") {
@@ -2548,7 +2610,7 @@ private fun ModelPickScreen(
                                 CompactChip(
                                     onClick = { draftSet(JSONObject().put("effort", eff.ifEmpty { JSONObject.NULL })) },
                                     enabled = !saving,
-                                    label = { Text(if (eff.isEmpty()) "默认" else eff, maxLines = 1, fontSize = 11.sp) },
+                                    label = { Text(if (eff.isEmpty()) s(R.string.model_effort_default) else eff, maxLines = 1, fontSize = 11.sp) },
                                     colors = if (selected) ChipDefaults.primaryChipColors(backgroundColor = Orange)
                                     else ChipDefaults.outlinedChipColors(contentColor = Color.White),
                                     border = if (selected) ChipDefaults.chipBorder() else ChipDefaults.outlinedChipBorder(borderColor = Line),
@@ -2560,7 +2622,7 @@ private fun ModelPickScreen(
                 }
             }
             if (!pick.runtimeFixed && pick.runtimes.size > 1) {
-                item { Section("运行时", Faint) }
+                item { Section(s(R.string.model_sec_runtime), Faint) }
                 for (pair in pick.runtimes.chunked(2)) {
                     item(key = "rt:${pair.joinToString(",")}") {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
@@ -2586,13 +2648,13 @@ private fun ModelPickScreen(
                         onClick = { save() },
                         enabled = !saving,
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text(if (saving) "保存中…" else "应用配置") },
+                        label = { Text(if (saving) s(R.string.model_saving) else s(R.string.model_apply)) },
                         colors = ChipDefaults.primaryChipColors(backgroundColor = Orange),
                     )
                 }
             }
         }
-        item { CompactChip(onClick = onDone, label = { Text("返回", fontSize = 12.sp) }, colors = ChipDefaults.childChipColors(contentColor = Faint)) }
+        item { CompactChip(onClick = onDone, label = { Text(s(R.string.back), fontSize = 12.sp) }, colors = ChipDefaults.childChipColors(contentColor = Faint)) }
     }
 }
 
@@ -2612,12 +2674,13 @@ private fun WriteScreen(
     val scope = rememberCoroutineScope()
     val focus = remember { FocusRequester() }
     val context = androidx.compose.ui.platform.LocalContext.current
-    val speech = remember {
+    val langTag = L10n.langTag
+    val speech = remember(langTag) {
         Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, L10n.speechLocaleTag())
     }
-    val canSpeak = remember { speech.resolveActivity(context.packageManager) != null }
+    val canSpeak = remember(langTag) { speech.resolveActivity(context.packageManager) != null }
     val listen = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         val said = r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
         if (!said.isNullOrBlank()) text = if (text.isEmpty()) said else "$text $said"
@@ -2652,7 +2715,7 @@ private fun WriteScreen(
     }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     Page {
-        item { ListHeader { Text(if (isCardReply) "回答问题" else "回复", maxLines = 1) } }
+        item { ListHeader { Text(if (isCardReply) s(R.string.write_answer_title) else s(R.string.write_reply_title), maxLines = 1) } }
         item {
             Box(
                 Modifier.fillMaxWidth().padding(horizontal = 6.dp).background(Bubble, RoundedCornerShape(12.dp)).padding(10.dp),
@@ -2671,17 +2734,17 @@ private fun WriteScreen(
                 )
             }
         }
-        if (canSpeak) item { Chip(onClick = { listen.launch(speech) }, label = { Text("语音输入") }, colors = ChipDefaults.secondaryChipColors(), modifier = Modifier.fillMaxWidth()) }
+        if (canSpeak) item { Chip(onClick = { listen.launch(speech) }, label = { Text(s(R.string.voice_input)) }, colors = ChipDefaults.secondaryChipColors(), modifier = Modifier.fillMaxWidth()) }
         error?.let { item { Note(it, Amber) } }
         item {
             Chip(
                 onClick = { send() },
                 enabled = text.isNotBlank() && !sending,
-                label = { Text(if (sending) "发送中…" else if (isCardReply) "提交回答" else "发送") },
+                label = { Text(if (sending) s(R.string.sending_dots) else if (isCardReply) s(R.string.submit_answer) else s(R.string.send)) },
                 colors = ChipDefaults.primaryChipColors(backgroundColor = if (isCardReply) Amber else Orange, contentColor = if (isCardReply) Color.Black else Color.White),
                 modifier = Modifier.fillMaxWidth(),
             )
         }
-        item { CompactChip(onClick = onDone, label = { Text("取消", fontSize = 12.sp) }, colors = ChipDefaults.childChipColors(contentColor = Faint)) }
+        item { CompactChip(onClick = onDone, label = { Text(s(R.string.cancel), fontSize = 12.sp) }, colors = ChipDefaults.childChipColors(contentColor = Faint)) }
     }
 }
