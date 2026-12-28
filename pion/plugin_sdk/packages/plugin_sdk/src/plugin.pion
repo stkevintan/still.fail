@@ -129,6 +129,7 @@ pub struct UiPlugin {
   pub init : (Ctx) -> proto::InvokeResult
   pub event : (Ctx, proto::Json) -> proto::InvokeResult
   pub rpc_reply : (Ctx, proto::Json) -> proto::InvokeResult
+  pub data : Option[(Ctx, proto::Json) -> proto::InvokeResult]
   pub resume : (Ctx, String, Array[proto::AsyncResult]) -> proto::InvokeResult
 }
 
@@ -411,6 +412,11 @@ pub fn Plugin::dispatch(self : Plugin, op : Int, req : proto::Json) -> proto::In
           (h.init)(ctx)
         } else if op == proto::OP_UI_EVENT {
           (h.event)(ctx, proto::jget(req, "event").unwrap_or(proto::Json::Null))
+        } else if op == proto::OP_UI_DATA {
+          match h.data {
+            Some(f) => f(ctx, proto::jget(req, "data").unwrap_or(proto::Json::Null))
+            None => unsupported(op)
+          }
         } else {
           (h.rpc_reply)(ctx, proto::jget(req, "reply").unwrap_or(proto::Json::Null))
         },

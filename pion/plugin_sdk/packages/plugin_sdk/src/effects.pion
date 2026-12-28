@@ -113,6 +113,10 @@ pub fn Effects::ui_draft(self : Effects, text : String) -> Unit {
   self.items.push(proto::Effect::UiDraftFollowup(text))
 }
 
+pub fn Effects::ui_action(self : Effects, action : String, payload : proto::Json) -> Unit {
+  self.items.push(proto::Effect::UiAction(action, payload))
+}
+
 pub fn Effects::station_rpc(self : Effects, op : String, payload : proto::Json) -> Int64 {
   let id = self.id()
   self.items.push(proto::Effect::UiStationRpc(id, op, payload))

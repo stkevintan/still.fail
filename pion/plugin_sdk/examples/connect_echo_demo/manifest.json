@@ -6,7 +6,7 @@
   "summary": "Bridges a chat to an external WebSocket chat service, outbound only.",
   "abi": "monoid-plugin-v1",
   "apiVersions": { "connect": "v1alpha1" },
-  "wasm": { "file": "plugin.wasm", "sha256": "d7f6582453627871a963c38d38e755169dfc6bfb49213111b234acfa8b1894a6", "profile": "core1+bulk+signext" },
+  "wasm": { "file": "plugin.wasm", "sha256": "c193e355573584c6e4f33560e6f098b65e72fdee87ff2c1097abef4661575fc7", "profile": "core1+bulk+signext" },
   "contributes": { "connect": { "kind": "echo", "identityMode": "external" } },
   "capabilities": {
     "ws": { "outbound": ["wss://echo.example.com/socket"], "allowPrivateIp": false },

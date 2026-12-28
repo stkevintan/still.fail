@@ -49,6 +49,7 @@ pub fn op_wires() -> Array[OpWire] {
     wire(OP_UI_INIT, "views.sidebar_applet", ["state", "hostApi", "capabilities", "nowMs"], []),
     wire(OP_UI_EVENT, "views.sidebar_applet", ["event", "nowMs"], []),
     wire(OP_UI_RPC_REPLY, "views.sidebar_applet", ["reply", "nowMs"], []),
+    wire(OP_UI_DATA, "views.chat_list", ["data", "nowMs"], []),
     wire(OP_TOOL_CALL, "tools", ["tool", "args", "nowMs", "config", "hostApi", "capabilities"], []),
     wire(OP_CONNECT_START, "connect", start, []),
     wire(OP_CONNECT_STOP, "connect", connect([]), []),
@@ -71,13 +72,25 @@ pub fn op_wire(op : Int) -> Option[OpWire] {
   None
 }
 
+fn has_view_slot(m : Manifest, slot : String) -> Bool {
+  for v in m.contributes.views {
+    if v.slot == slot {
+      return true
+    }
+  }
+  false
+}
+
 /// The point operation `op` of `m` serves: its table's, but a connect operation of a plugin with no connect (a signal
-/// provider, started and told its timers as a connect is) serves `provider.signal`. "" where it serves none.
+/// provider, started and told its timers as a connect is) serves `provider.signal`, and a UI operation of a plugin
+/// with a `chat_list` view (and no `sidebar_applet`) serves `views.chat_list`. "" where it serves none.
 pub fn op_point(m : Manifest, op : Int) -> String {
   match op_wire(op) {
     Some(w) =>
     if w.point == "connect" && m.contributes.connect.is_none() && m.contributes.provider == Some("signal") {
       "provider.signal"
+    } else if w.point == "views.sidebar_applet" && !has_view_slot(m, "sidebar_applet") && has_view_slot(m, "chat_list") {
+      "views.chat_list"
     } else {
       w.point
     }
@@ -126,9 +139,12 @@ pub fn surface_capabilities(m : Manifest, cls : OpClass) -> Array[String] {
   if may(Effect::UiSetTree(Json::Null)) {
     out.push("ui.tree")
     out.push("ui.patch_state")
+    for a in caps.ui_actions {
+      out.push("ui.action:" + a)
+    }
   }
-  // (a hook alone is told of the workspace: a chat's title under `chats.meta`)
-  if cls == OpClass::Hook {
+  // (hooks and chat_list views are told of the workspace within their granted `workspaceRead` scopes)
+  if cls == OpClass::Hook || (cls == OpClass::Ui && has_view_slot(m, "chat_list")) {
     for w in caps.workspace_read {
       out.push("workspace.read:" + w)
     }

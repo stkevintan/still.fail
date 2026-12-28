@@ -108,6 +108,7 @@ pub fn effective_manifest(m : Manifest, granted : Array[String]) -> Manifest {
       kv: if has("kv") { caps.kv } else { None },
       secrets,
       workspace_read: if has("workspace.read") { caps.workspace_read } else { [] },
+      ui_actions: if has("ui.actions") { caps.ui_actions } else { [] },
       sched_signal_prefix: if has("sched.signal") { caps.sched_signal_prefix } else { None },
       identity_claim: caps.identity_claim && has("connect.identity_claim"),
     },
@@ -135,7 +136,7 @@ pub fn full_grants(m : Manifest) -> String {
 /// Every key `permissions` names in this build.
 fn known_grant_keys() -> Array[String] {
   [
-    "sched.hooks", "ui.view", "tool", "hooks.events", "provider", "kv", "workspace.read", "sched.signal", "net.http",
+    "sched.hooks", "ui.view", "tool", "hooks.events", "provider", "kv", "workspace.read", "ui.actions", "sched.signal", "net.http",
     "net.ws", "net.private_ip", "secret.inject", "secret.raw", "connect.identity_claim", "connect",
   ]
 }

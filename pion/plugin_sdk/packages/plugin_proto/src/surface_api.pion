@@ -65,7 +65,7 @@ pub let MAX_API_VERSIONS : Int = 32
 /// build as it starts.)
 pub fn api_points() -> Array[String] {
   [
-    "sched", "tools", "hooks", "views.sidebar_applet", "views.message_card", "views.settings_panel", "connect",
+    "sched", "tools", "hooks", "views.sidebar_applet", "views.message_card", "views.settings_panel", "views.chat_list", "connect",
     "provider.credentials", "provider.signal",
   ]
 }
@@ -89,7 +89,7 @@ pub fn api_supports_of(point : String) -> Array[SurfaceApiSupport] {
   match point {
     "sched" => [ga(SCHED_PROTOCOL, 0L)]
     "tools" | "hooks" => [ga(1L, 0L)]
-    "views.sidebar_applet" | "connect" | "provider.credentials" | "provider.signal" => [alpha(1L, 1L)]
+    "views.sidebar_applet" | "views.chat_list" | "connect" | "provider.credentials" | "provider.signal" => [alpha(1L, 1L)]
     _ => []
   }
 }

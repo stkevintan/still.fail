@@ -6,7 +6,7 @@
   "summary": "A sidebar view that counts presses of its own button.",
   "abi": "monoid-plugin-v1",
   "apiVersions": { "views.sidebar_applet": "v1alpha1" },
-  "wasm": { "file": "plugin.wasm", "sha256": "8335bc23b643ac6a2b75a0f3a53ffc112db075aa1fe267a7729029fbbdca2946", "profile": "core1+bulk+signext" },
+  "wasm": { "file": "plugin.wasm", "sha256": "593e50d130ea89989a874d51879213e0667455f79a31b1c0e0c2d0bb0050b19d", "profile": "core1+bulk+signext" },
   "contributes": {
     "views": [{ "slot": "sidebar_applet", "id": "counter", "title": "Counter" }]
   },

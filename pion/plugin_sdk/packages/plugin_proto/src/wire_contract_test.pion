@@ -55,6 +55,7 @@ test "wire contract: every operation's id, point and top-level request and answe
     (0x0201, "ui", "views.sidebar_applet", "state,hostApi,capabilities,nowMs", "", ""),
     (0x0202, "ui", "views.sidebar_applet", "event,nowMs", "", ""),
     (0x0203, "ui", "views.sidebar_applet", "reply,nowMs", "", ""),
+    (0x0204, "ui", "views.chat_list", "data,nowMs", "", ""),
     (0x0301, "tool", "tools", "tool,args,nowMs,config,hostApi,capabilities", "", ""),
     (0x0401, "connect", "connect", "nowMs,config,wsConns,hostApi,capabilities", "", ""),
     (0x0402, "connect", "connect", "nowMs,config,wsConns", "", ""),
@@ -81,6 +82,7 @@ test "wire contract: every operation's id, point and top-level request and answe
     OP_ASYNC_COMPLETE == 0x00FF && OP_SCHED_FILTER == 0x0101 && OP_SCHED_SCORE == 0x0102 && OP_UI_INIT == 0x0201 &&
     OP_UI_EVENT == 0x0202 &&
     OP_UI_RPC_REPLY == 0x0203 &&
+    OP_UI_DATA == 0x0204 &&
     OP_TOOL_CALL == 0x0301 &&
     OP_CONNECT_START == 0x0401 &&
     OP_CONNECT_STOP == 0x0402 &&
@@ -100,7 +102,7 @@ test "wire contract: every operation's id, point and top-level request and answe
       served.push(w.point)
     }
   }
-  ck(wc_join(served) == "sched,views.sidebar_applet,tools,connect,hooks,provider.credentials", "points: " + wc_join(served))
+  ck(wc_join(served) == "sched,views.sidebar_applet,views.chat_list,tools,connect,hooks,provider.credentials", "points: " + wc_join(served))
   let signal = match parse_manifest(
     "{\"schema\":1,\"id\":\"acme.sig\",\"version\":\"1.0.0\",\"name\":\"S\",\"abi\":\"monoid-plugin-v1\",\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" +
     rep0() +
@@ -158,8 +160,9 @@ test "wire contract: every effect's kind, the keys hosts write and those it cann
     (Effect::UiPatchState(obj([("n", ji(1L))])), "ui_patch", "kind,patch", "kind"),
     (Effect::UiDraftFollowup("hi"), "ui_draft", "kind,text", "kind,text"),
     (Effect::UiStationRpc(11L, "refresh", obj([])), "ui_rpc", "id,kind,op,payload", "id,kind,op"),
+    (Effect::UiAction("chat.open", obj([("key", js("s/c"))])), "ui_action", "kind,action,payload", "kind,action"),
   ]
-  ck(frozen.length() == 14, "every variant of Effect")
+  ck(frozen.length() == 15, "every variant of Effect")
   for f in frozen {
     let (e, kind, written, required) = f
     let j = effect_json(e)
@@ -234,6 +237,25 @@ test "wire contract: what a host tells a surface it runs under" {
   ck(surface_capabilities(signal, OpClass::Connect) == ["timer"], "a signal provider dials nothing")
   ck(surface_capabilities(m, OpClass::Sched).length() == 0, "a schedule hook: nothing")
   ck(surface_capabilities(m, OpClass::Ui) == ["ui.tree", "ui.patch_state"], "a view: what its host draws")
+  let cl = match parse_manifest(
+    "{\"schema\":1,\"id\":\"acme.cl\",\"version\":\"1.0.0\",\"name\":\"CL\",\"abi\":\"monoid-plugin-v1\",\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" +
+    rep0() +
+    "\"},\"contributes\":{\"views\":[{\"slot\":\"chat_list\",\"id\":\"kanban\",\"title\":\"Kanban\",\"mime\":\"application/vnd.monoid.mbui+json\"}]}," +
+    "\"capabilities\":{\"workspaceRead\":[\"chats.meta\",\"stations.meta\"],\"uiActions\":[\"chat.open\",\"chat.archive\"]}}",
+  ) {
+    Ok(m) => m
+    Err(xs) => panic(xs[0].path + " " + xs[0].message)
+  }
+  ck(op_point(cl, OP_UI_INIT) == "views.chat_list" && op_point(cl, OP_UI_DATA) == "views.chat_list", "chat_list view points")
+  ck(
+    surface_capabilities(cl, OpClass::Ui) == [
+      "ui.tree", "ui.patch_state", "ui.action:chat.open", "ui.action:chat.archive", "workspace.read:chats.meta", "workspace.read:stations.meta",
+    ],
+    "chat_list view capabilities",
+  )
+  ck(check_effect(cl, OpClass::Ui, Effect::UiAction("chat.open", obj([("key", js("s/c"))]))) is Ok(_), "granted ui action allowed")
+  ck(check_effect(cl, OpClass::Ui, Effect::UiAction("chat.new", obj([]))) is Err(_), "ungranted ui action refused")
+  ck(check_effect(cl, OpClass::Tool, Effect::UiAction("chat.open", obj([]))) is Err(_), "ui action forbidden outside ui")
   // (a host speaking a newer minor tells the plugin the newest of its major)
   let newer = [SurfaceApiSupport::{ major: 1L, max_minor: 3L, stage: ApiStage::Ga, pre: 0L }]
   ck(json_text(handshake_fields(m, OP_TOOL_CALL, newer, false)[0].1) == "\"v1.3\"", "v1.3")

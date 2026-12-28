@@ -105,6 +105,9 @@ pub fn permissions(m : Manifest) -> Array[Permission] {
   if caps.workspace_read.length() > 0 {
     out.push(perm("workspace.read", caps.workspace_read, Tier::Tier1PureWorkspace, "读取工作区信息：" + join(caps.workspace_read, "、")))
   }
+  if caps.ui_actions.length() > 0 {
+    out.push(perm("ui.actions", caps.ui_actions, Tier::Tier1PureWorkspace, "在界面中执行操作：" + join(caps.ui_actions, "、")))
+  }
   match caps.sched_signal_prefix {
     Some(p) => out.push(perm("sched.signal", [p], Tier::Tier2Networked, "写入调度信号（前缀 " + p + "）"))
     None => ()

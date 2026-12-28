@@ -75,7 +75,7 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
 }
 
 pub fn plugin() -> sdk::Plugin {
-  sdk::Plugin::new().with_ui(sdk::UiPlugin::{ init, event, rpc_reply, resume })
+  sdk::Plugin::new().with_ui(sdk::UiPlugin::{ init, event, rpc_reply, data: None, resume })
 }
 
 pub extern "C" fn monoid_plugin_abi() -> Int = "monoid_plugin_abi" {

@@ -23,6 +23,7 @@ pub let OP_SCHED_SCORE : Int = 0x0102
 pub let OP_UI_INIT : Int = 0x0201
 pub let OP_UI_EVENT : Int = 0x0202
 pub let OP_UI_RPC_REPLY : Int = 0x0203
+pub let OP_UI_DATA : Int = 0x0204
 pub let OP_TOOL_CALL : Int = 0x0301
 pub let OP_CONNECT_START : Int = 0x0401
 pub let OP_CONNECT_STOP : Int = 0x0402
@@ -54,7 +55,7 @@ pub fn op_class(op : Int) -> OpClass {
   let hi = op >> 8
   if hi == 1 && (op == OP_SCHED_FILTER || op == OP_SCHED_SCORE) {
     OpClass::Sched
-  } else if hi == 2 && op >= OP_UI_INIT && op <= OP_UI_RPC_REPLY {
+  } else if hi == 2 && op >= OP_UI_INIT && op <= OP_UI_DATA {
     OpClass::Ui
   } else if op == OP_TOOL_CALL {
     OpClass::Tool
@@ -102,6 +103,7 @@ pub enum Effect {
   UiPatchState(Json)
   UiDraftFollowup(String)
   UiStationRpc(Int64, String, Json) // id, op, payload
+  UiAction(String, Json) // action, payload
 }
 
 pub enum InvokeResult {
@@ -136,6 +138,7 @@ pub fn effect_id(e : Effect) -> Int64 {
     Effect::UiPatchState(_) => 0L
     Effect::UiDraftFollowup(_) => 0L
     Effect::UiStationRpc(id, _, _) => id
+    Effect::UiAction(_, _) => 0L
   }
 }
 
@@ -155,6 +158,7 @@ pub fn effect_kind(e : Effect) -> String {
     Effect::UiPatchState(_) => "ui_patch"
     Effect::UiDraftFollowup(_) => "ui_draft"
     Effect::UiStationRpc(_, _, _) => "ui_rpc"
+    Effect::UiAction(_, _) => "ui_action"
   }
 }
 
@@ -181,6 +185,7 @@ pub fn effect_allowed_in(c : OpClass, e : Effect) -> Bool {
       Effect::UiPatchState(_) => true
       Effect::UiDraftFollowup(_) => true
       Effect::UiStationRpc(_, _, _) => true
+      Effect::UiAction(_, _) => true
       _ => false
     }
     OpClass::Connect =>
@@ -189,6 +194,7 @@ pub fn effect_allowed_in(c : OpClass, e : Effect) -> Bool {
       Effect::UiPatchState(_) => false
       Effect::UiDraftFollowup(_) => false
       Effect::UiStationRpc(_, _, _) => false
+      Effect::UiAction(_, _) => false
       _ => true
     }
     _ =>
@@ -266,6 +272,7 @@ pub fn effect_json(e : Effect) -> Json {
     Effect::UiPatchState(p) => obj([("kind", kind), ("patch", p)])
     Effect::UiDraftFollowup(t) => obj([("kind", kind), ("text", js(t))])
     Effect::UiStationRpc(_, op, payload) => obj([("id", ji(id)), ("kind", kind), ("op", js(op)), ("payload", payload)])
+    Effect::UiAction(action, payload) => obj([("kind", kind), ("action", js(action)), ("payload", payload)])
   }
 }
 
@@ -293,6 +300,9 @@ pub fn effect_of_json(j : Json) -> Result[Effect, String] {
   }
   if kind == "ui_draft" {
     return Ok(Effect::UiDraftFollowup(need_s(j, "text")?))
+  }
+  if kind == "ui_action" {
+    return Ok(Effect::UiAction(need_s(j, "action")?, jget(j, "payload").unwrap_or(Json::Null)))
   }
   let id = need_i(j, "id")?
   if id <= 0L {

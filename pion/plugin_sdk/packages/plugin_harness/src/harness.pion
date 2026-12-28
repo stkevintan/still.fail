@@ -120,6 +120,7 @@ pub struct Harness {
   pub signals : Array[SchedSignal]
   pub ui_trees : Array[proto::Json]
   pub ui_patches : Array[proto::Json]
+  pub ui_actions : Array[(String, proto::Json)]
   pub drafts : Array[String]
   pub rpcs : Array[(String, proto::Json)]
   mut rpc_reply : proto::Json
@@ -152,6 +153,7 @@ pub fn Harness::new(manifest : proto::Manifest, driver : (Int, String) -> String
     signals: [],
     ui_trees: [],
     ui_patches: [],
+    ui_actions: [],
     drafts: [],
     rpcs: [],
     rpc_reply: proto::Json::Null,
@@ -699,6 +701,10 @@ fn Harness::perform(self : Harness, e : proto::Effect) -> proto::AsyncResult {
     }
     proto::Effect::UiPatchState(p) => {
       self.ui_patches.push(p)
+      proto::AsyncResult::Ack(0L)
+    }
+    proto::Effect::UiAction(action, payload) => {
+      self.ui_actions.push((action, payload))
       proto::AsyncResult::Ack(0L)
     }
     proto::Effect::UiDraftFollowup(t) => {

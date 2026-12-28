@@ -49,7 +49,8 @@ pub let MAX_CONCURRENT_OPS : Int64 = 16L
 pub let DEFAULT_CONCURRENT_OPS : Int64 = 4L
 pub let MAX_KV_BYTES : Int64 = 16777216L
 
-pub let VIEW_SLOTS : Array[String] = ["message_card", "sidebar_applet", "settings_panel"]
+pub let VIEW_SLOTS : Array[String] = ["message_card", "sidebar_applet", "settings_panel", "chat_list"]
+pub let UI_ACTIONS : Array[String] = ["chat.open", "chat.archive", "chat.new", "chat.pin", "chat.mark_read"]
 pub let HOOK_EVENTS : Array[String] = [
   "chat.created", "chat.state_changed", "turn.started", "turn.completed", "job.ended", "card.answered",
 ]
@@ -157,6 +158,7 @@ pub struct Capabilities {
   pub kv : Option[KvCap]
   pub secrets : Array[SecretDecl]
   pub workspace_read : Array[String]
+  pub ui_actions : Array[String]
   pub sched_signal_prefix : Option[String]
   pub identity_claim : Bool
 }
@@ -722,8 +724,8 @@ fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Arra
             v.add(p + ".slot", "invalid", "unknown slot `" + slot + "`")
           }
           let id = opt_str(v, x, "id", p, "")
-          if slot == "sidebar_applet" && id.length() == 0 {
-            v.add(p + ".id", "missing", "a sidebar applet names its id")
+          if (slot == "sidebar_applet" || slot == "chat_list") && id.length() == 0 {
+            v.add(p + ".id", "missing", "a sidebar applet or chat list view names its id")
           } else if id.length() > 0 && !is_ident(id) {
             v.add(p + ".id", "invalid", "must match [a-z][a-z0-9_]{0,63}")
           }
@@ -957,6 +959,7 @@ fn parse_capabilities(v : V, id : String, j : Option[Json]) -> Capabilities {
     kv: None,
     secrets: [],
     workspace_read: [],
+    ui_actions: [],
     sched_signal_prefix: None,
     identity_claim: false,
   }
@@ -965,7 +968,7 @@ fn parse_capabilities(v : V, id : String, j : Option[Json]) -> Capabilities {
     Some(c) => c
   }
   let path = "capabilities"
-  if !check_keys(v, c, path, ["http", "ws", "kv", "secrets", "workspaceRead", "schedSignal", "identityClaim"]) {
+  if !check_keys(v, c, path, ["http", "ws", "kv", "secrets", "workspaceRead", "uiActions", "schedSignal", "identityClaim"]) {
     return none
   }
   let http = parse_net(v, c, "http", "https")
@@ -1074,6 +1077,12 @@ fn parse_capabilities(v : V, id : String, j : Option[Json]) -> Capabilities {
       v.add("capabilities.workspaceRead", "invalid", "unknown scope `" + w + "`")
     }
   }
+  let ui_actions = opt_str_list(v, c, "uiActions", path, 16)
+  for a in ui_actions {
+    if !contains_str(UI_ACTIONS, a) {
+      v.add("capabilities.uiActions", "invalid", "unknown action `" + a + "`")
+    }
+  }
   let mut sched_signal_prefix : Option[String] = None
   match jget(c, "schedSignal") {
     Some(s) =>
@@ -1088,7 +1097,7 @@ fn parse_capabilities(v : V, id : String, j : Option[Json]) -> Capabilities {
     None => ()
   }
   let identity_claim = opt_bool(v, c, "identityClaim", path)
-  Capabilities::{ http, ws, kv, secrets, workspace_read, sched_signal_prefix, identity_claim }
+  Capabilities::{ http, ws, kv, secrets, workspace_read, ui_actions, sched_signal_prefix, identity_claim }
 }
 
 fn host_reachable(http : NetCap, ws : NetCap, host : String) -> Bool {
